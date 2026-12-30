@@ -4,7 +4,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { skip, kit } = require("./kit.js");
-const { startWorkshop, githubCalls } = require("./fake-workshop.js");
+const { startWorkshop, githubCalls, finish } = require("./fake-workshop.js");
 
 const PHONE = { width: 390, height: 600 };
 const options = { skip, timeout: 90_000 };
@@ -22,12 +22,6 @@ function inView(frame) {
   });
 }
 
-async function finish(host) {
-  const teardown = await host.teardown();
-  assert.deepEqual(host.record.uncaught, []);
-  assert.deepEqual(host.record.refused, []);
-  assert.equal(teardown.answered, true, "it answered ui/resource-teardown");
-}
 
 test("on a phone, one column at a time, opening on the Queue, swiped to the next", options, async () => {
   const { host, frame } = await startWorkshop({ viewport: PHONE });

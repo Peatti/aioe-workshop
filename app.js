@@ -20,7 +20,13 @@ const LONG_PRESS_MS = 500;
 /** Below this width the page is a phone's: one column at a time. */
 const PHONE_WIDTH = 640;
 /** How many issues' blocked-by links are asked for at once. */
-const AT_ONCE = 4;
+const BLOCKED_BY_AT_ONCE = 4;
+/** The most pages of 100 issues read from GitHub for one list. */
+const MAX_PAGES = 20;
+/** How far a finger may move before a press is a swipe, not a long press. */
+const PRESS_SLOP_PX = 10;
+/** How often, at most, the page is drawn again while issues load. */
+const REFRESH_MS = 150;
 
 const state = {
   started: false,
@@ -39,6 +45,8 @@ const state = {
   opened: null,
   /** The last move, while Undo is offered. */
   undo: null,
+  /** The issues whose labels are being set on GitHub now: one move at a time each. */
+  writing: new Set(),
   /** The long press's column picker, for an issue's number. */
   picker: null,
   compact: window.innerWidth < PHONE_WIDTH,
@@ -129,12 +137,13 @@ const hasTool = (tool) => state.abilities.connectors.includes(`github/${tool}`);
 async function github(tool, args) {
   const answer = await request("aioe/connectors.call", { connector: "github", tool, arguments: args });
   const failed = B.toolError(answer?.result);
-  if (failed !== null) {
-    const error = new Error(failed);
-    error.code = "github";
-    throw error;
-  }
+  if (failed !== null) throw new CallError({ message: failed, data: { code: "github" } });
   return B.toolValue(answer?.result);
+}
+
+/** Throws `not_granted` unless every one of GitHub's tools named was granted. */
+function needTools(...tools) {
+  if (!tools.every(hasTool)) throw new CallError({ message: "not granted", data: { code: "not_granted" } });
 }
 
 // ---- Projects.
@@ -157,6 +166,9 @@ async function pick(name) {
   state.milestone = B.ALL_MILESTONES;
   state.opened = null;
   state.picker = null;
+  clearTimeout(state.undo?.timer);
+  state.undo = null;
+  state.said = "";
   state.phoneColumn = 0;
   render();
   const columns = document.querySelector(".columns");
@@ -167,10 +179,11 @@ async function pick(name) {
 const currentProject = () => state.projects.find((project) => project.name === state.project) ?? null;
 
 async function openAdd() {
+  state.said = "";
   state.adding = { loading: true, repos: [], error: null, busy: null };
   render();
   try {
-    if (!hasTool("get_me") || !hasTool("search_repositories")) throw Object.assign(new Error("no GitHub"), { code: "not_granted" });
+    needTools("get_me", "search_repositories");
     const login = B.readLogin(await github("get_me", {}));
     if (login === null) throw new Error("GitHub didn't say whose account it is");
     const repos = B.readRepos(await github("search_repositories", { query: `user:${login}`, perPage: 100 }));
@@ -208,8 +221,10 @@ async function loadBoard() {
   const repo = project.repo;
   const live = () => load === loadCount;
   state.board = { repo, issues: [], milestones: [], loading: true, error: null, notes: [] };
+  state.writing = new Set();
   render();
   if (!hasTool("list_issues")) {
+    if (!live()) return;
     state.board = { ...state.board, loading: false, error: "Workshop can't read GitHub's issues: the GitHub connector isn't connected, or wasn't granted." };
     render();
     return;
@@ -218,7 +233,7 @@ async function loadBoard() {
   try {
     let issues = [];
     let after = null;
-    for (let page = 0; page < 20; page++) {
+    for (let page = 0; page < MAX_PAGES; page++) {
       const answer = B.readIssues(await github("list_issues", { ...at, state: "OPEN", perPage: 100, ...(after ? { after } : {}) }));
       issues = issues.concat(answer.issues);
       after = answer.next;
@@ -226,7 +241,7 @@ async function loadBoard() {
     }
     if (!live()) return;
     state.board = { ...state.board, issues: issues.filter((issue) => issue.open) };
-    render();
+    refresh();
   } catch (error) {
     if (!live()) return;
     state.board = { ...state.board, loading: false, error: why(error, `read ${repo}'s issues`) };
@@ -236,7 +251,7 @@ async function loadBoard() {
   await Promise.all([loadMilestones(repo, live), loadBlockedBy(repo, live)]);
   if (!live()) return;
   state.board = { ...state.board, loading: false };
-  render();
+  refresh();
 }
 
 /** The milestones (`ui_get`), and which issues are in each (`search_issues`, each result's milestone checked). */
@@ -247,28 +262,33 @@ async function loadMilestones(repo, live) {
   try {
     milestones = B.readMilestones(await github("ui_get", { method: "milestones", ...at }));
   } catch (error) {
-    if (live()) state.board.notes.push(why(error, "read the milestones"));
+    if (live()) addNote(why(error, "read the milestones"));
     return;
   }
   if (!live()) return;
   state.board = { ...state.board, milestones };
-  render();
+  refresh();
   if (!hasTool("search_issues")) return;
   const missing = state.board.issues.some((issue) => issue.milestone === null);
   if (!missing) return;
   for (const milestone of milestones) {
     try {
       const query = `repo:${repo} is:issue is:open milestone:"${milestone.title.replace(/"/g, "")}"`;
-      const found = B.readIssues(await github("search_issues", { query, perPage: 100 })).issues;
+      let found = [];
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const some = B.readIssues(await github("search_issues", { query, perPage: 100, page })).issues;
+        found = found.concat(some);
+        if (some.length < 100) break;
+      }
       if (!live()) return;
       const numbers = new Set(found.filter((issue) => issue.milestone === milestone.title).map((issue) => issue.number));
       state.board = {
         ...state.board,
         issues: state.board.issues.map((issue) => (issue.milestone === null && numbers.has(issue.number) ? { ...issue, milestone: milestone.title } : issue)),
       };
-      render();
+      refresh();
     } catch (error) {
-      if (live()) state.board.notes.push(why(error, `find the issues in ${milestone.title}`));
+      if (live()) addNote(why(error, `find the issues in ${milestone.title}`));
     }
   }
 }
@@ -285,15 +305,25 @@ async function loadBlockedBy(repo, live) {
       try {
         const blockedBy = B.readBlockedBy(await github("issue_dependency_read", { method: "get_blocked_by", ...at, issue_number: number }));
         if (!live()) return;
-        state.board = { ...state.board, issues: state.board.issues.map((issue) => (issue.number === number ? { ...issue, blockedBy } : issue)) };
-        render();
+        changeIssue(number, { blockedBy });
+        refresh();
       } catch {
         failed++;
       }
     }
   }
-  await Promise.all(Array.from({ length: AT_ONCE }, worker));
-  if (failed > 0 && live()) state.board.notes.push(`Workshop couldn't read the blocked-by links of ${failed} issue${failed === 1 ? "" : "s"}.`);
+  await Promise.all(Array.from({ length: BLOCKED_BY_AT_ONCE }, worker));
+  if (failed > 0 && live()) addNote(`Workshop couldn't read the blocked-by links of ${failed} issue${failed === 1 ? "" : "s"}.`);
+}
+
+/** The board with one issue changed. */
+function changeIssue(number, change) {
+  state.board = { ...state.board, issues: state.board.issues.map((issue) => (issue.number === number ? { ...issue, ...change } : issue)) };
+}
+
+/** The board with one more thing it couldn't read, said under it. */
+function addNote(note) {
+  state.board = { ...state.board, notes: [...state.board.notes, note] };
 }
 
 const issueOf = (number) => state.board.issues.find((issue) => issue.number === number) ?? null;
@@ -309,11 +339,17 @@ async function move(number, to) {
     render();
     return;
   }
+  if (state.writing.has(number)) {
+    state.said = `#${number} is still being moved. Try again in a moment.`;
+    render();
+    return;
+  }
+  const repo = state.board.repo;
   const before = issue.labels;
   const after = B.relabel(before, to);
-  await setLabels(number, before, after, `move #${number} to ${titleOfColumn(to)}`);
-  if (issueOf(number)?.labels !== after) return;
-  notify("notifications/message", { level: "info", data: { moved: number, repo: state.board.repo, from: titleOfColumn(from), to: titleOfColumn(to), labels: after } });
+  await setLabels(repo, number, before, after, `move #${number} to ${titleOfColumn(to)}`);
+  if (state.board.repo !== repo || issueOf(number)?.labels !== after) return;
+  notify("notifications/message", { level: "info", data: { moved: number, repo, from: titleOfColumn(from), to: titleOfColumn(to), labels: after } });
   clearTimeout(state.undo?.timer);
   const timer = setTimeout(() => {
     if (state.undo?.timer === timer) {
@@ -321,7 +357,7 @@ async function move(number, to) {
       render();
     }
   }, UNDO_MS);
-  state.undo = { number, before, after, to, timer };
+  state.undo = { repo, number, before, after, to, timer };
   state.said = "";
   render();
 }
@@ -332,30 +368,31 @@ async function undoMove() {
   if (!undo) return;
   clearTimeout(undo.timer);
   state.undo = null;
-  await setLabels(undo.number, undo.after, undo.before, `undo the move of #${undo.number}`);
-  if (issueOf(undo.number)?.labels === undo.before) {
-    notify("notifications/message", { level: "info", data: { undone: undo.number, repo: state.board.repo, labels: undo.before } });
+  if (undo.repo !== state.board.repo || state.writing.has(undo.number)) return render();
+  await setLabels(undo.repo, undo.number, undo.after, undo.before, `undo the move of #${undo.number}`);
+  if (state.board.repo === undo.repo && issueOf(undo.number)?.labels === undo.before) {
+    notify("notifications/message", { level: "info", data: { undone: undo.number, repo: undo.repo, labels: undo.before } });
     state.said = `Put #${undo.number} back.`;
     render();
   }
 }
 
 /** Shows the labels at once, then sets them on GitHub; puts them back and says why if that fails. */
-async function setLabels(number, before, after, what) {
-  const repo = state.board.repo;
-  const swap = (labels) => {
-    state.board = { ...state.board, issues: state.board.issues.map((issue) => (issue.number === number ? { ...issue, labels } : issue)) };
-  };
+async function setLabels(repo, number, before, after, what) {
+  const swap = (labels) => changeIssue(number, { labels });
   swap(after);
+  state.writing.add(number);
   render();
   try {
-    if (!hasTool("issue_write")) throw Object.assign(new Error("no GitHub"), { code: "not_granted" });
+    needTools("issue_write");
     await github("issue_write", { method: "update", ...B.where(repo), issue_number: number, labels: after });
   } catch (error) {
     if (state.board.repo !== repo) return;
     swap(before);
     state.said = why(error, what);
     render();
+  } finally {
+    if (state.board.repo === repo) state.writing.delete(number);
   }
 }
 
@@ -365,24 +402,49 @@ async function openIssue(number) {
   state.opened = { number, title: issue.title, body: issue.body, comments: [], loading: true, error: null };
   render();
   const at = { ...B.where(state.board.repo), issue_number: number };
-  try {
-    const [read, comments] = await Promise.all([
-      hasTool("issue_read") ? github("issue_read", { method: "get", ...at }) : null,
-      hasTool("issue_read") ? github("issue_read", { method: "get_comments", ...at, perPage: 100 }) : [],
-    ]);
-    if (state.opened?.number !== number) return;
-    const full = B.readIssue(read) ?? issue;
-    state.opened = { ...state.opened, title: full.title, body: full.body, comments: B.readComments(comments), loading: false };
-  } catch (error) {
-    if (state.opened?.number !== number) return;
-    state.opened = { ...state.opened, loading: false, error: why(error, `read #${number}'s comments`) };
-  }
+  const read = (method, what) =>
+    Promise.resolve()
+      .then(() => needTools("issue_read"))
+      .then(() => github("issue_read", { method, ...at, ...(method === "get_comments" ? { perPage: 100 } : {}) }))
+      .then((value) => ({ value }), (error) => ({ error: why(error, what) }));
+  const [got, comments] = await Promise.all([read("get", `read #${number}`), read("get_comments", `read #${number}'s comments`)]);
+  if (state.opened?.number !== number) return;
+  const full = (got.value && B.readIssue(got.value)) ?? issue;
+  const errors = [...new Set([got.error, comments.error].filter(Boolean))];
+  state.opened = { ...state.opened, title: full.title, body: full.body, comments: comments.value ? B.readComments(comments.value) : [], loading: false, error: errors.join(" ") || null };
   render();
 }
 
 // ---- Drawing.
 
+let refreshTimer = null;
+let stale = false;
+let dragging = false;
+
+/** Whether the user is in the middle of something a redraw would break: a drag, a press, a list open. */
+const busy = () => dragging || longPress !== null || document.activeElement?.tagName === "SELECT";
+
+/** Draws the page again soon, once the user isn't in the middle of something: for what comes in while loading. */
+function refresh() {
+  if (busy()) {
+    stale = true;
+    return;
+  }
+  if (refreshTimer !== null) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    if (busy()) stale = true;
+    else render();
+  }, REFRESH_MS);
+}
+
+/** Draws what came in during a gesture, now it has ended. */
+function caughtUp() {
+  if (stale && !busy()) render();
+}
+
 function render() {
+  stale = false;
   const view = $("view");
   const columns = view.querySelector(".columns");
   const kept = columns ? { left: columns.scrollLeft, tops: [...columns.querySelectorAll(".cards")].map((each) => each.scrollTop) } : null;
@@ -501,7 +563,7 @@ function issuePanel() {
   const comments = opened.loading
     ? `<p class="quiet">Reading the comments…</p>`
     : opened.comments.length === 0
-      ? `<p class="quiet">No comments.</p>`
+      ? opened.error ? "" : `<p class="quiet">No comments.</p>`
       : `<ol class="comments">${opened.comments
           .map((comment) => `<li><b>${escape(comment.author || "Someone")}</b><div class="text">${escape(comment.body)}</div></li>`)
           .join("")}</ol>`;
@@ -572,6 +634,8 @@ $("view").addEventListener("click", (event) => {
   }
 });
 
+$("view").addEventListener("focusout", () => setTimeout(caughtUp, 0));
+
 $("view").addEventListener("change", (event) => {
   if (event.target.id === "project") return void pick(event.target.value);
   if (event.target.id === "milestone") {
@@ -588,8 +652,13 @@ $("view").addEventListener("dragstart", (event) => {
   event.dataTransfer.setData("text/plain", card.dataset.number);
   event.dataTransfer.effectAllowed = "move";
   card.classList.add("dragging");
+  dragging = true;
 });
-$("view").addEventListener("dragend", (event) => event.target.closest?.(".card")?.classList.remove("dragging"));
+$("view").addEventListener("dragend", (event) => {
+  event.target.closest?.(".card")?.classList.remove("dragging");
+  dragging = false;
+  caughtUp();
+});
 $("view").addEventListener("dragover", (event) => {
   const column = event.target.closest?.(".column");
   if (!column || column.dataset.column === "queue") return;
@@ -600,6 +669,7 @@ $("view").addEventListener("drop", (event) => {
   const column = event.target.closest?.(".column");
   if (!column) return;
   event.preventDefault();
+  dragging = false;
   const number = Number(event.dataTransfer.getData("text/plain"));
   if (Number.isInteger(number) && number > 0) void move(number, column.dataset.column);
 });
@@ -623,9 +693,10 @@ $("view").addEventListener("pointerdown", (event) => {
 });
 $("view").addEventListener("pointermove", (event) => {
   if (!longPress) return;
-  if (Math.hypot(event.clientX - longPress.start.x, event.clientY - longPress.start.y) > 10) {
+  if (Math.hypot(event.clientX - longPress.start.x, event.clientY - longPress.start.y) > PRESS_SLOP_PX) {
     clearTimeout(longPress.timer);
     longPress = null;
+    caughtUp();
   }
 });
 for (const ending of ["pointerup", "pointercancel"]) {
@@ -633,6 +704,7 @@ for (const ending of ["pointerup", "pointercancel"]) {
     if (!longPress) return;
     clearTimeout(longPress.timer);
     longPress = null;
+    caughtUp();
   });
 }
 $("view").addEventListener("contextmenu", (event) => {
@@ -691,7 +763,7 @@ window.addEventListener("resize", () => {
 async function start() {
   const result = await request("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: { name: "workshop", version: "0.1.0" },
+    appInfo: { name: "workshop", version: "0.0.0" },
     appCapabilities: {},
   });
   applyContext(result?.hostContext ?? {});

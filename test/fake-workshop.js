@@ -8,6 +8,7 @@
 // fake host's `ui/initialize` answer gives. Everything else (the handshake, teardown, the record) is the fake host's.
 // Once started, the app's frame is loaded again, so it starts with the fuller capability.
 
+const assert = require("node:assert/strict");
 const { APP, kit } = require("./kit.js");
 
 /** Made-up data: a GitHub user, their repositories, the projects added, and each repository's issues and milestones. */
@@ -196,4 +197,13 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
 /** The calls to a GitHub tool the store answered. */
 const githubCalls = (store, tool) => store.calls.filter((call) => call.tool === tool);
 
-module.exports = { madeUpStore, startWorkshop, githubCalls, GITHUB_TOOLS };
+/** Tears the fake host down, then holds the run to the spec: no uncaught error, no call refused, nothing blocked. */
+async function finish(host) {
+  const teardown = await host.teardown();
+  assert.deepEqual(host.record.uncaught, []);
+  assert.deepEqual(host.record.refused, []);
+  assert.deepEqual(host.record.blocked, []);
+  assert.equal(teardown.answered, true, "it answered ui/resource-teardown");
+}
+
+module.exports = { madeUpStore, startWorkshop, githubCalls, finish, GITHUB_TOOLS };

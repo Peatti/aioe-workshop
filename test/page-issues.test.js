@@ -5,7 +5,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { skip } = require("./kit.js");
-const { startWorkshop, githubCalls } = require("./fake-workshop.js");
+const { startWorkshop, githubCalls, finish } = require("./fake-workshop.js");
 
 const WIDE = { width: 1280, height: 800 };
 const options = { skip, timeout: 90_000 };
@@ -22,13 +22,6 @@ async function boardRead(frame) {
   await frame.locator(".bar", { hasText: "Reading" }).waitFor({ state: "detached", timeout: 10_000 });
 }
 
-async function finish(host) {
-  const teardown = await host.teardown();
-  assert.deepEqual(host.record.uncaught, []);
-  assert.deepEqual(host.record.refused, []);
-  assert.deepEqual(host.record.blocked, []);
-  assert.equal(teardown.answered, true, "it answered ui/resource-teardown");
-}
 
 test("the board: the Queue first, the four triage columns, wontfix hidden", options, async () => {
   const { host, frame } = await startWorkshop({ viewport: WIDE });
@@ -125,6 +118,24 @@ test("a move GitHub refuses puts the card back and says why", options, async () 
     assert.deepEqual(await cardsIn(frame, "needs-info"), [4]);
     assert.deepEqual(store.issues["ada-example/kettle"].find((each) => each.number === 4).labels, ["needs-info"]);
     assert.equal(await frame.getByRole("button", { name: "Undo" }).count(), 0);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("switching project takes Undo away, so it never changes the other repository", options, async () => {
+  const store = require("./fake-workshop.js").madeUpStore();
+  store.projects.push({ ...store.projects[0], name: "teapot", repo: "ada-example/teapot" });
+  const { host, frame } = await startWorkshop({ viewport: WIDE, store });
+  try {
+    await boardRead(frame);
+    await frame.locator('.card[data-number="1"]').dragTo(frame.locator('.column[data-column="needs-info"]'));
+    await frame.getByRole("button", { name: "Undo" }).waitFor();
+    await frame.locator("#project").selectOption("teapot");
+    await frame.getByText("Choose the leaves").waitFor();
+    assert.equal(await frame.getByRole("button", { name: "Undo" }).count(), 0);
+    assert.deepEqual(store.issues["ada-example/teapot"][0].labels, ["ready-for-agent"]);
+    assert.deepEqual(githubCalls(store, "issue_write").map((call) => call.arguments.repo), ["kettle"]);
   } finally {
     await finish(host);
   }
