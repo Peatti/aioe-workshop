@@ -83,6 +83,7 @@ const GITHUB_TOOLS = [
   "issue_write",
   "ui_get",
   "issue_dependency_read",
+  "issue_dependency_write",
 ].map((tool) => `github/${tool}`);
 
 const text = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
@@ -103,6 +104,14 @@ function answerGithub(store, tool, args) {
     return text({ total_count: found.length, items: found.map((each) => restIssue(each)) });
   }
   if (!issues) return failed(`Not Found: ${repo}`);
+  if (tool === "issue_write" && args.method === "create") {
+    // As GitHub's server answers a create: the new issue's id and address, not its number.
+    const number = Math.max(0, ...issues.map((each) => each.number)) + 1;
+    const made = issue(number, String(args.title ?? ""), Array.isArray(args.labels) ? args.labels : [], null, [], String(args.body ?? ""));
+    if (args.parent_issue_number !== undefined) made.parent = args.parent_issue_number;
+    issues.push(made);
+    return text({ id: String(9000 + number), url: `https://github.com/${repo}/issues/${number}` });
+  }
   if (tool === "list_issues") {
     return text({ issues: issues.filter((each) => each.state === "open").map(({ number, title, body, labels, state }) => ({ number, title, body, state: state.toUpperCase(), labels })), pageInfo: { hasNextPage: false, endCursor: "" }, totalCount: issues.length });
   }
@@ -114,6 +123,11 @@ function answerGithub(store, tool, args) {
       const blocker = issues.find((each) => each.number === number);
       return { number, title: blocker?.title ?? "", state: blocker?.state ?? "open" };
     }));
+  }
+  if (tool === "issue_dependency_write" && args.method === "add" && args.type === "blocked_by") {
+    if (!issues.some((each) => each.number === args.related_issue_number)) return failed(`Not Found: issue #${args.related_issue_number} of ${repo}`);
+    if (!found.blockedBy.includes(args.related_issue_number)) found.blockedBy.push(args.related_issue_number);
+    return text({ issue_number: found.number, blocked_by: args.related_issue_number });
   }
   if (tool === "issue_read" && args.method === "get") return text(restIssue(found));
   if (tool === "issue_read" && args.method === "get_comments") return text(found.comments);
@@ -364,4 +378,4 @@ async function finish(host) {
 /** The calls to one of the engine's `aioe/projects.*` methods the store answered, their params each. */
 const projectCalls = (store, method) => store.calls.filter((call) => call.method === `aioe/projects.${method}`).map((call) => call.params);
 
-module.exports = { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
+module.exports = { madeUpStore, project, startWorkshop, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
