@@ -1,0 +1,15 @@
+{
+  "name": "aioe-workshop",
+  "version": "0.0.0",
+  "description": "Workshop, an app for the AIOE: software work from grilling to AFK runs, on GitHub issues, in Ometto.",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test",
+    "check": "npm test",
+    "app-check": "node \"${AIOE_HOME:-../AIOE}/spec/apps/test-kit/app-check/main.ts\" ."
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
