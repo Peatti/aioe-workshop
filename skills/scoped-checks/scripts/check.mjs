@@ -31,15 +31,17 @@ export const BROWSER_SOURCES = [/^src\//, /^public\//, /^index\.html$/];
  * @param {string | undefined} options.base Where the change started: OMETTO_CHECK_BASE.
  * @param {string | undefined} options.only One test to run alone: OMETTO_CHECK_ONLY.
  * @param {string[]} options.changed Files changed since `base`, committed or not, and untracked ones.
+ * @param {string[]} [options.deleted] Those of them deleted: their importers are no longer in the graph.
  * @param {boolean} options.playwright Whether the project has Playwright tests.
  */
-export function plan({ full, base, only, changed, playwright }) {
+export function plan({ full, base, only, changed, deleted = [], playwright }) {
   const vitest = ["npx", "vitest", "run"];
   const pw = ["npx", "playwright", "test"];
   const everything = [vitest, ...(playwright ? [pw] : [])];
 
   if (only) return onlyOne(only, vitest, pw) ?? everything;
   if (full || !base) return everything;
+  if (deleted.length > 0) return everything;
   if (changed.some((file) => RUN_EVERYTHING.some((pattern) => pattern.test(file)))) return everything;
 
   const commands = [[...vitest, `--changed=${base}`, "--passWithNoTests"]];
@@ -53,35 +55,50 @@ export function plan({ full, base, only, changed, playwright }) {
   return commands;
 }
 
-/** The command that runs only the test named as Vitest (`file > suite > test`) or Playwright did; else undefined. */
+/**
+ * The command that runs only the test named as Vitest (`|project| file > suite > test`, the project when it has
+ * several) or Playwright (`[project] › file:line:col › test`) did; else undefined.
+ */
 function onlyOne(name, vitest, pw) {
   const playwright = /^\[([^\]]+)\]\s+›\s+(.+?):(\d+)(?::\d+)?\s+›/.exec(name);
   if (playwright) return [[...pw, `${playwright[2]}:${playwright[3]}`, `--project=${playwright[1]}`]];
-  const [file, ...titles] = name.split(" > ");
-  if (titles.length > 0) return [[...vitest, file, "-t", `^${escapeRegExp(titles.join(" "))}$`]];
-  return undefined;
+  const vitestName = /^(?:FAIL\s+)?(?:\|([^|]+)\|\s+)?(.+?) > (.+)$/.exec(name);
+  if (!vitestName) return undefined;
+  const [, project, file, titles] = vitestName;
+  // Vitest's -t matches the full name, its titles joined by " > ". Matching none, it skips every test and passes.
+  return [[...vitest, file, "-t", `^${escapeRegExp(titles)}$`, ...(project ? [`--project=${project}`] : [])]];
 }
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Files changed since `base`'s merge-base, committed or not, and untracked ones, at their old and new paths. */
-function changedFiles(base) {
-  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).split("\n").filter(Boolean);
-  const [mergeBase] = git("merge-base", "HEAD", base);
-  return [...new Set([...git("diff", "--name-only", "--no-renames", mergeBase), ...git("ls-files", "--others", "--exclude-standard")])];
+/**
+ * Where the change started, as the merge-base of HEAD and `base`, and the files changed since, committed or not, and
+ * untracked ones, at their old and new paths, with those deleted. Undefined when git can't tell.
+ */
+function changeSince(base) {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean);
+  try {
+    const [mergeBase] = git("merge-base", "HEAD", base);
+    const changed = [...new Set([...git("diff", "--name-only", "--no-renames", mergeBase), ...git("ls-files", "--others", "--exclude-standard")])];
+    return { base: mergeBase, changed, deleted: git("diff", "--name-only", "--no-renames", "--diff-filter=D", mergeBase) };
+  } catch {
+    return undefined;
+  }
 }
 
 function main() {
   const full = process.argv.includes("--full");
-  const base = process.env.OMETTO_CHECK_BASE || undefined;
   const only = process.env.OMETTO_CHECK_ONLY || undefined;
   const playwright = ["js", "ts", "mjs", "mts", "cjs", "cts"].some((ext) => existsSync(`playwright.config.${ext}`));
-  const changed = base && !full && !only ? changedFiles(base) : [];
-  for (const [command, ...args] of plan({ full, base, only, changed, playwright })) {
+  const given = process.env.OMETTO_CHECK_BASE || undefined;
+  // A base git doesn't know runs everything, as no base does.
+  const change = (given && !full && !only && changeSince(given)) || { base: undefined, changed: [], deleted: [] };
+  if (given && !full && !only && !change.base) console.log(`> OMETTO_CHECK_BASE ${given} is not a commit git knows here: running everything`);
+  for (const [command, ...args] of plan({ full, only, playwright, ...change })) {
     console.log(`> ${command} ${args.join(" ")}`);
-    const { status } = spawnSync(command, args, { stdio: "inherit" });
+    const { status } = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
     if (status !== 0) process.exit(status ?? 1);
   }
 }
