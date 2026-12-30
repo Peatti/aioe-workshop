@@ -99,10 +99,11 @@ const escape = (text) =>
  * The Grilling page's state for one chat: the idea typed to start one; the answers sent from here (card id to
  * `{ answer, at }`); the decision reopened; the current card's choice (`{ cardId, picked, own }`); whether the Decided
  * sheet is open (a phone); where in the chat Write spec and Cut tickets were asked (`null` when not waiting); the
- * draft open to edit; the spec published; and whether a message or a publish is on its way.
+ * draft open to edit, and those closed with the user's edits (`kept`, by kind); the spec published, with its project's
+ * repository; and whether a message or a publish is on its way.
  */
 function freshGrill(idea = "") {
-  return { idea, sent: {}, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, draft: null, spec: null, posting: false };
+  return { idea, sent: {}, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, draft: null, kept: {}, spec: null, posting: false };
 }
 state.grill = freshGrill();
 
@@ -928,6 +929,10 @@ async function acceptCard() {
 async function discuss() {
   const chat = state.chat.id;
   if (chat === null) return;
+  if (state.abilities.chat.chats !== true) {
+    state.said = "Open the chat beside Workshop to discuss it: the question stays here until you answer it.";
+    return render();
+  }
   try {
     await request("aioe/chats.show", { chat });
     state.said = "Discuss it in the chat beside Workshop. The question stays here until you answer it.";
@@ -940,7 +945,8 @@ async function discuss() {
 /** Write spec or Cut tickets: the AI asked for a draft, which opens here once written. */
 async function askForDraft(kind) {
   const chat = state.chat.id;
-  const text = kind === "spec" ? G.SPEC_REQUEST : G.ticketsRequest(state.grill.spec);
+  const spec = state.grill.spec?.repo === currentProject()?.repo ? state.grill.spec : null;
+  const text = kind === "spec" ? G.SPEC_REQUEST : G.ticketsRequest(spec);
   // Asked from here on in the chat, before the message goes: the AI's reply can come before `ui/message` answers.
   state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: state.chat.events.length } };
   if (!(await post(text, kind === "spec" ? "ask for the spec" : "ask for the tickets"))) {
@@ -958,10 +964,23 @@ function openDraft(kind, draft) {
     state.said = `${draft.error} Ask again, or answer in the chat.`;
     return;
   }
+  // A draft publishes to the project picked when it opened, whatever is picked by the OK.
+  const project = currentProject();
+  const { [kind]: _, ...kept } = state.grill.kept;
   state.grill = {
     ...state.grill,
-    draft: kind === "spec" ? { kind, title: draft.spec.title, body: draft.spec.body, busy: false, error: null } : { kind, tickets: draft.tickets, typed: {}, published: {}, linked: [], busy: false, error: null },
+    kept,
+    draft: kind === "spec" ? { kind, project, title: draft.spec.title, body: draft.spec.body, busy: false, error: null } : { kind, project, tickets: draft.tickets, typed: {}, published: {}, linked: [], busy: false, error: null },
   };
+}
+
+/** Opens a draft again: the one the user closed, with their edits, or else the AI's latest. */
+function reopenDraft(kind) {
+  const kept = state.grill.kept[kind];
+  if (kept) {
+    const { [kind]: _, ...rest } = state.grill.kept;
+    state.grill = { ...state.grill, kept: rest, draft: { ...kept, busy: false } };
+  } else openDraft(kind, G.draftOf(state.chat.events, kind));
 }
 
 /** What stops the tickets draft being published, in words. */
@@ -974,8 +993,8 @@ function draftProblems(draft) {
 /** The user's OK: the draft published to GitHub, and the tickets queued in order. Only from their press. */
 async function publishDraft() {
   const draft = state.grill.draft;
-  const project = currentProject();
   if (!draft || draft.busy) return;
+  const project = draft.project ?? currentProject();
   if (!project) {
     state.said = "Pick the project to publish to first.";
     return render();
@@ -1001,6 +1020,7 @@ function publishFailed(draft, change) {
 }
 
 async function publishSpec(project, draft) {
+  draft = state.grill.draft;
   let number;
   try {
     needTools("issue_write");
@@ -1010,9 +1030,13 @@ async function publishSpec(project, draft) {
     return publishFailed(draft, { error: why(error, "publish the spec") });
   }
   notify("notifications/message", { level: "info", data: { published: "spec", repo: project.repo, issue: number } });
-  state.grill = { ...state.grill, draft: null, spec: { number, title: draft.title.trim() } };
-  state.said = `Published the spec as #${number}. Cut tickets when you're ready.`;
-  tellChat("spec", [number]);
+  state.said = `Published the spec as #${number} in ${project.repo}.`;
+  // Kept, and told to the AI, only for the chat it was written in, still beside Workshop.
+  if (stillPublishing(draft)) {
+    state.grill = { ...state.grill, draft: null, spec: { number, title: draft.title.trim(), repo: project.repo } };
+    state.said += " Cut tickets when you're ready.";
+    tellChat("spec", [number]);
+  }
   render();
   if (state.project === project.name) void loadBoard();
 }
@@ -1022,10 +1046,12 @@ async function publishSpec(project, draft) {
  * links, then queued in that order. A failure stops it, saying why; OK again carries on from there, making nothing twice.
  */
 async function publishTickets(project, draft) {
-  const at = B.where(project.repo);
+  draft = state.grill.draft;
+  const where = B.where(project.repo);
   const published = { ...draft.published };
   const linked = [...draft.linked];
-  const spec = state.grill.spec;
+  // The spec is the tickets' parent only in its own repository.
+  const spec = state.grill.spec?.repo === project.repo ? state.grill.spec : null;
   const made = () => draft.tickets.filter((ticket) => published[ticket.key]).map((ticket) => `#${published[ticket.key]}`);
   const step = async (what, work) => {
     try {
@@ -1042,7 +1068,7 @@ async function publishTickets(project, draft) {
   for (const ticket of draft.tickets) {
     if (published[ticket.key]) continue;
     const ok = await step(`publish “${ticket.title}”`, async () => {
-      const value = await github("issue_write", { method: "create", ...at, title: ticket.title.trim(), body: ticket.body, labels: [B.READY_LABEL], ...(spec ? { parent_issue_number: spec.number } : {}) });
+      const value = await github("issue_write", { method: "create", ...where, title: ticket.title.trim(), body: ticket.body, labels: [B.READY_LABEL], ...(spec ? { parent_issue_number: spec.number } : {}) });
       const number = G.createdNumber(value);
       if (number === null) throw new Error("GitHub didn't say which issue it made");
       published[ticket.key] = number;
@@ -1054,21 +1080,28 @@ async function publishTickets(project, draft) {
     const id = `${published[ticket.key]}<${related}`;
     if (linked.includes(id)) continue;
     const ok = await step(`link #${published[ticket.key]} as blocked by #${related}`, async () => {
-      await github("issue_dependency_write", { method: "add", type: "blocked_by", ...at, issue_number: published[ticket.key], related_issue_number: related });
+      await github("issue_dependency_write", { method: "add", type: "blocked_by", ...where, issue_number: published[ticket.key], related_issue_number: related });
       linked.push(id);
     });
     if (!ok) return;
   }
   const numbers = draft.tickets.map((ticket) => published[ticket.key]);
+  const list = numbers.map((n) => `#${n}`).join(", ");
+  // Queued through the project picked; when another has been picked since, they are published, and queued by OK again.
+  if (state.project !== project.name) {
+    return publishFailed(draft, { published, linked, error: `Published ${list} in ${project.repo}, but not queued: pick ${project.name} again, then OK again to queue them.` });
+  }
   const toQueue = numbers.filter((number) => !state.queue.tickets.some((each) => each.issue === number));
-  if (toQueue.length > 0 && state.project === project.name) {
+  if (toQueue.length > 0) {
     const change = await changeQueue({ action: "add", issues: toQueue }, "queue the tickets");
-    if (!change) return publishFailed(draft, { published, linked, error: `${state.said} The tickets are on GitHub (${made().join(", ")}); OK again queues them.` });
+    if (!change) return publishFailed(draft, { published, linked, error: `${state.said} The tickets are on GitHub (${list}); OK again queues them.` });
   }
   notify("notifications/message", { level: "info", data: { published: "tickets", repo: project.repo, issues: numbers } });
-  state.grill = { ...state.grill, draft: null };
-  state.said = `Published ${numbers.map((n) => `#${n}`).join(", ")} and queued them in that order.`;
-  tellChat("tickets", numbers);
+  state.said = `Published ${list} and queued them in that order.`;
+  if (stillPublishing(draft)) {
+    state.grill = { ...state.grill, draft: null };
+    tellChat("tickets", numbers);
+  }
   render();
   if (state.project === project.name) void loadBoard();
 }
@@ -1414,8 +1447,8 @@ function grillPage() {
   const steps = `<div class="actions steps">
       <button type="button" id="write-spec"${state.grill.posting ? " disabled" : ""}>${state.grill.asked.spec !== null ? "Writing the spec…" : "Write spec"}</button>
       <button type="button" id="cut-tickets"${state.grill.posting ? " disabled" : ""}>${state.grill.asked.tickets !== null ? "Cutting tickets…" : "Cut tickets"}</button>
-      ${state.grill.spec ? `<span class="quiet">Spec: #${state.grill.spec.number} ${escape(state.grill.spec.title)}</span>` : ""}
-      ${["spec", "tickets"].filter((kind) => !state.grill.draft && G.draftOf(state.chat.events, kind)).map((kind) => `<button type="button" data-open-draft="${kind}">The ${kind === "spec" ? "spec" : "tickets"} draft</button>`).join("")}
+      ${state.grill.spec ? `<span class="quiet">Spec: ${escape(state.grill.spec.repo)}#${state.grill.spec.number} ${escape(state.grill.spec.title)}</span>` : ""}
+      ${["spec", "tickets"].filter((kind) => !state.grill.draft && (state.grill.kept[kind] || G.draftOf(state.chat.events, kind))).map((kind) => `<button type="button" data-open-draft="${kind}">The ${kind === "spec" ? "spec" : "tickets"} draft</button>`).join("")}
     </div>`;
   return `${state.chat.error ? `<p class="message">${escape(state.chat.error)}</p>` : ""}
     <div class="grill">
@@ -1480,12 +1513,12 @@ function choiceCard(card, grilling) {
 
 /** A draft to edit, then OK: nothing is published before the OK. */
 function draftPanel(draft) {
-  const repo = currentProject()?.repo ?? "";
+  const repo = draft.project?.repo ?? currentProject()?.repo ?? "";
   const problems = draft.kind === "tickets" ? draftProblems(draft) : [];
   const body = draft.kind === "spec"
     ? `<label class="field">Title <input type="text" id="draft-title" value="${escape(draft.title)}"></label>
        <label class="field">Text <textarea id="draft-body" rows="14">${escape(draft.body)}</textarea></label>`
-    : `<p class="quiet">In the order they will be queued.${state.grill.spec ? ` Each is a sub-issue of #${state.grill.spec.number}.` : ""} Blocked by: their places here, or issues such as #12.</p>
+    : `<p class="quiet">In the order they will be queued.${state.grill.spec?.repo === draft.project?.repo ? ` Each is a sub-issue of #${state.grill.spec.number}.` : ""} Blocked by: their places here, or issues such as #12.</p>
        <ol class="draft-tickets">${draft.tickets.map((ticket, at) => {
          const done = draft.published[ticket.key];
          const key = escape(ticket.key);
@@ -1501,7 +1534,7 @@ function draftPanel(draft) {
   const title = draft.kind === "spec" ? "Spec draft" : "Tickets draft";
   const ok = draft.kind === "spec" ? "OK, publish the spec" : "OK, publish and queue";
   return `<section class="panel issue draft" role="dialog" aria-label="${title}">
-    <div class="panel-head"><h2>${title}</h2><button type="button" id="close-draft">Close</button></div>
+    <div class="panel-head"><h2>${title}</h2><button type="button" id="close-draft"${draft.busy ? " disabled" : ""}>Close</button></div>
     <p class="quiet">Edit it, then OK it. Nothing goes to GitHub${repo ? ` (${escape(repo)})` : ""} until you do.</p>
     ${draft.error ? `<p class="message">${escape(draft.error)}</p>` : ""}
     ${body}
@@ -1603,11 +1636,14 @@ $("view").addEventListener("click", (event) => {
   if (target.id === "cut-tickets") return void askForDraft("tickets");
   if (target.dataset.openDraft) {
     const kind = target.dataset.openDraft;
-    openDraft(kind, G.draftOf(state.chat.events, kind));
+    reopenDraft(kind);
     return render();
   }
   if (target.id === "close-draft") {
-    state.grill = { ...state.grill, draft: null };
+    // Closed, a draft keeps the user's edits: "The … draft" opens it again as they left it.
+    const draft = state.grill.draft;
+    if (!draft || draft.busy) return;
+    state.grill = { ...state.grill, draft: null, kept: { ...state.grill.kept, [draft.kind]: draft } };
     return render();
   }
   if (target.id === "publish-draft") return void publishDraft();

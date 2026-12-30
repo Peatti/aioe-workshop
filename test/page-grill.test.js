@@ -6,7 +6,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { skip, kit } = require("./kit.js");
-const { startWorkshop, githubCalls, projectCalls, finish } = require("./fake-workshop.js");
+const { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, project } = require("./fake-workshop.js");
 
 const WIDE = { width: 1400, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -194,20 +194,21 @@ test("Write spec makes a draft to edit, and only the user's OK publishes it", op
     // Drafted and edited: nothing is on GitHub yet.
     assert.deepEqual(githubCalls(store, "issue_write"), []);
 
-    // Closed and opened again from the chat, it is the AI's draft again; still nothing published.
+    // Closed and opened again, it keeps the user's edits; still nothing published.
     await draft.getByRole("button", { name: "Close" }).click();
+    await draft.waitFor({ state: "detached" });
     await frame.getByRole("button", { name: "The spec draft" }).click();
-    await draft.getByRole("textbox", { name: "Title" }).fill("Keeping boil times");
+    assert.equal(await draft.getByRole("textbox", { name: "Title" }).inputValue(), "Keeping boil times");
     assert.deepEqual(githubCalls(store, "issue_write"), []);
 
     await draft.getByRole("button", { name: "OK, publish the spec" }).click();
     await draft.waitFor({ state: "detached" });
     const writes = githubCalls(store, "issue_write");
     assert.equal(writes.length, 1);
-    assert.deepEqual(writes[0].arguments, { method: "create", owner: "ada-example", repo: "kettle", title: "Keeping boil times", body: "The kettle keeps its boil times in a file." });
+    assert.deepEqual(writes[0].arguments, { method: "create", owner: "ada-example", repo: "kettle", title: "Keeping boil times", body: "The kettle keeps its last boil times in a file." });
     const made = store.issues["ada-example/kettle"].at(-1);
     assert.equal(made.number, 7);
-    await frame.getByText("Published the spec as #7.").waitFor();
+    await frame.getByText("Published the spec as #7 in ada-example/kettle.").waitFor();
     // The AI is told, with no turn started.
     await poll(() => host.record.contexts.map((each) => each.params.content?.[0]?.text)).toEqual(["The user OK'd the spec draft, and Workshop published it as #7."]);
     assert.equal(posts(host).length, 1);
@@ -275,7 +276,7 @@ test("a draft the user never OKs publishes nothing, and Cut tickets names the sp
     await frame.getByRole("button", { name: "Write spec" }).click();
     await host.sendChatEvent({ kind: "agent_message", text: SPEC });
     await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "OK, publish the spec" }).click();
-    await frame.getByText("Published the spec as #7.").waitFor();
+    await frame.getByText("Published the spec as #7 in ada-example/kettle.").waitFor();
 
     await frame.getByRole("button", { name: "Cut tickets" }).click();
     await poll(() => posts(host).length).toBe(2);
@@ -295,6 +296,31 @@ test("a draft the user never OKs publishes nothing, and Cut tickets names the sp
     await draft.getByRole("button", { name: "OK, publish and queue" }).click();
     await draft.waitFor({ state: "detached" });
     assert.deepEqual(githubCalls(store, "issue_write").slice(1).map((call) => call.arguments.parent_issue_number), [7, 7, 7]);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a draft publishes to the project it was written for, even with another picked by the OK", options, async () => {
+  const store = madeUpStore();
+  store.projects.push(project("teapot", "ada-example/teapot"));
+  const started = await startWorkshop({ viewport: WIDE, store });
+  const { host, frame } = started;
+  const { poll } = await kit();
+  try {
+    await frame.locator(".card").first().waitFor({ timeout: 10_000 });
+    await host.showChat({ sessionId: CHAT, events: [] });
+    await frame.getByRole("button", { name: /^Grilling/ }).click();
+    await frame.getByRole("button", { name: "Write spec" }).click();
+    await host.sendChatEvent({ kind: "agent_message", text: SPEC });
+    const draft = frame.getByRole("dialog", { name: "Spec draft" });
+    await draft.waitFor();
+    assert.match(await draft.innerText(), /ada-example\/kettle/);
+    await frame.locator("#project").selectOption("teapot");
+    await poll(() => frame.locator("#project").inputValue()).toBe("teapot");
+    await draft.getByRole("button", { name: "OK, publish the spec" }).click();
+    await frame.getByText("Published the spec as #7 in ada-example/kettle.").waitFor();
+    assert.deepEqual(githubCalls(store, "issue_write").map((call) => call.arguments.repo), ["kettle"]);
   } finally {
     await finish(host);
   }

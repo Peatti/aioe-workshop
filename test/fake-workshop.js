@@ -378,4 +378,4 @@ async function finish(host) {
 /** The calls to one of the engine's `aioe/projects.*` methods the store answered, their params each. */
 const projectCalls = (store, method) => store.calls.filter((call) => call.method === `aioe/projects.${method}`).map((call) => call.params);
 
-module.exports = { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
+module.exports = { madeUpStore, project, startWorkshop, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
