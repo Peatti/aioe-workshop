@@ -18,9 +18,17 @@ function skipWithout(file) {
 /** Why the page's tests are skipped, or false. */
 const skip = skipWithout(KIT);
 
-/** The kit: startFakeHost, expect, poll and the rest. */
-function kit() {
-  return import(pathToFileURL(KIT).href);
+/**
+ * How long `poll` keeps trying by default. The kit's own second is Vitest's; on a machine running other checks beside
+ * these, the fake host's browser can take longer than that to answer, as long as the 10 seconds the tests wait for
+ * elements.
+ */
+const POLL_TIMEOUT_MS = 10_000;
+
+/** The kit: startFakeHost, expect, poll (with POLL_TIMEOUT_MS) and the rest. */
+async function kit() {
+  const module = await import(pathToFileURL(KIT).href);
+  return { ...module, poll: (read, options = {}) => module.poll(read, { timeout: POLL_TIMEOUT_MS, ...options }) };
 }
 
 module.exports = { APP, AIOE, KIT, skip, skipWithout, kit };

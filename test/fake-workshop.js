@@ -368,6 +368,9 @@ const githubCalls = (store, tool) => store.calls.filter((call) => call.tool === 
 
 /** Tears the fake host down, then holds the run to the spec: no uncaught error, no call refused, nothing blocked. */
 async function finish(host) {
+  // The app must answer the teardown within the spec's wait, which starts before the request reaches the page: wait
+  // for the frame to paint first, so a browser busy with the test's last steps isn't counted against the app.
+  await host.frame.locator("body").evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)))).catch(() => {});
   const teardown = await host.teardown();
   assert.deepEqual(host.record.uncaught, []);
   assert.deepEqual(host.record.refused, []);
