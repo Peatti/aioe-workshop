@@ -1,4 +1,5 @@
-// Workshop in the apps test kit's fake host, with a fake engine's projects and a fake GitHub over made-up issues.
+// Workshop in the apps test kit's fake host, with a fake engine's projects, queues, runs and run tasks, and a fake
+// GitHub over made-up issues.
 //
 // The kit's fake host (apps test kit 0.10.0) doesn't answer `aioe/projects.*` yet, nor give the `projects` ability in
 // its capability, and its fake connector gateway has no `github` connector. So, as an engine and GitHub's MCP server
@@ -11,7 +12,11 @@
 const assert = require("node:assert/strict");
 const { APP, kit } = require("./kit.js");
 
-/** Made-up data: a GitHub user, their repositories, the projects added, and each repository's issues and milestones. */
+/**
+ * Made-up data: a GitHub user, their repositories, the projects added, each repository's issues and milestones, and
+ * each project's queue (`{ tickets, changes }`, as the engine keeps it), its runs (`AfkRun`s, newest first), the
+ * flaky tests found, and the scheduled tasks.
+ */
 function madeUpStore() {
   return {
     login: "ada-example",
@@ -37,6 +42,10 @@ function madeUpStore() {
       ],
       "ada-example/teapot": [issue(1, "Choose the leaves", ["ready-for-agent"], null, [])],
     },
+    queues: { kettle: { tickets: [], changes: [] }, teapot: { tickets: [], changes: [] } },
+    runs: [],
+    flaky: [],
+    tasks: [],
     /** Every call answered here, in order: `{ method, tool?, arguments? }`. */
     calls: [],
     /** GitHub tools that fail, as the gateway's error code each (`needs_sign_in`, `unavailable`, ...). */
@@ -126,21 +135,167 @@ function restIssue(each) {
   };
 }
 
-/** The engine's answer to one of the app's `aioe/projects.*` calls, over the store: `{ result }` or `{ error }`. */
+/** A ticket in a queue, as the engine gives it (session interface `queuedTicket`). */
+function ticket(issue, { budget = 15, model = null, effort = null, addedBy = "user", addedIn = null, unseen = false } = {}) {
+  return { issue, budget, model, effort, addedBy, addedIn, addedAt: "2026-12-30T09:00:00.000Z", unseen };
+}
+
+/** A run, as the engine gives it whole (session interface `afkRun`), made up; `overrides` changes any of it. */
+function run(overrides = {}) {
+  return {
+    runId: "run-1",
+    project: "kettle",
+    startedBy: "run_now",
+    task: null,
+    app: "workshop",
+    status: "running",
+    stopping: null,
+    stopped: false,
+    usageLimit: null,
+    queuedAt: "2026-12-30T01:00:00.000Z",
+    startedAt: "2026-12-30T01:00:01.000Z",
+    endedAt: null,
+    baseBranch: "main",
+    startedFrom: "0a1b2c3",
+    current: null,
+    merged: [],
+    failed: [],
+    heldBack: [],
+    pushed: null,
+    end: null,
+    cost: null,
+    checkTime: { seconds: 0, share: 0, slowest: [] },
+    tickets: [],
+    fullCheck: null,
+    flaky: [],
+    ...overrides,
+  };
+}
+
+/** A run without its tickets, full check and flaky tests: `afkRunSummary`. */
+function summary({ tickets, fullCheck, flaky, ...rest }) {
+  return rest;
+}
+
+const refuse = (message, code = "invalid") => ({ error: { code: -32000, message, data: { code } } });
+const queueOf = (store, project) => (store.queues[project] ??= { tickets: [], changes: [] });
+
+/** The queue as `get_queue` gives it: tickets, the latest changes newest first, and warnings. */
+function queueAnswer(store, name) {
+  const { tickets, changes } = queueOf(store, name);
+  const project = store.projects.find((each) => each.name === name);
+  const warnings = project && project.checks.quick === null && !project.settings.mergesUntested ? [`${name} has no quick check, so a run can't merge anything: set one, or let it merge untested.`] : [];
+  return { project: name, tickets: tickets.map((each) => ({ ...each })), changes: changes.map(({ before, ...change }) => change), warnings };
+}
+
+/** Puts the issues back at their places in `before`, as far as they are not queued now. */
+function putBack(tickets, before, issues) {
+  for (const old of before) {
+    if (!issues.includes(old.issue) || tickets.some((each) => each.issue === old.issue)) continue;
+    tickets.splice(Math.min(before.indexOf(old), tickets.length), 0, { ...old });
+  }
+}
+
+/** One change to a queue, as `editQueue` makes it: the queue's tickets changed in place, or a refusal's words. */
+function edit(tickets, change, by) {
+  const issues = Array.isArray(change.issues) ? change.issues : [];
+  if (change.action === "add") {
+    if (issues.some((issue) => tickets.some((each) => each.issue === issue))) return "already queued";
+    const added = issues.map((issue) => ticket(issue, { budget: change.budget ?? 15, model: change.model ?? null, effort: change.effort ?? null, addedBy: by, unseen: by === "agent" }));
+    tickets.splice(change.at ?? tickets.length, 0, ...added);
+    return null;
+  }
+  const missing = issues.filter((issue) => !tickets.some((each) => each.issue === issue));
+  if (missing.length) return `#${missing[0]} is not queued`;
+  if (change.action === "remove") {
+    tickets.splice(0, tickets.length, ...tickets.filter((each) => !issues.includes(each.issue)));
+    return null;
+  }
+  if (change.action === "move") {
+    const moving = issues.map((issue) => tickets.find((each) => each.issue === issue));
+    const rest = tickets.filter((each) => !issues.includes(each.issue));
+    rest.splice(Math.min(change.to, rest.length), 0, ...moving);
+    tickets.splice(0, tickets.length, ...rest);
+    return null;
+  }
+  return `${change.action} is not faked`;
+}
+
+/** The engine's answer to one of the app's `aioe/projects.*` calls, over the store: `{ result, notify? }` or `{ error }`. */
 function answerProjects(store, method, params) {
   if (method === "aioe/projects.list") return { result: { projects: [...store.projects].sort((a, b) => a.name.localeCompare(b.name)) } };
   if (method === "aioe/projects.add") {
     const repo = String(params?.repo ?? "");
     const name = repo.split("/")[1];
-    if (store.projects.some((each) => each.repo === repo || each.name === name)) {
-      return { error: { code: -32000, message: `${repo} is already a project`, data: { code: "invalid" } } };
-    }
+    if (store.projects.some((each) => each.repo === repo || each.name === name)) return refuse(`${repo} is already a project`);
     const added = project(name, repo);
     store.projects.push(added);
-    return { result: { project: added }, notify: "aioe/notifications/projects-changed" };
+    return { result: { project: added }, notify: { method: "aioe/notifications/projects-changed", params: {} } };
   }
-  if (method === "aioe/projects.queue") return { result: { queue: { project: params?.project, tickets: [], changes: [], warnings: [] } } };
-  return { error: { code: -32000, message: `${method} is not faked`, data: { code: "unavailable" } } };
+  if (method === "aioe/projects.schedule") return { result: { tasks: store.tasks.filter((task) => task.settings?.run), limits: { toolCalls: 30, minutes: 15 } } };
+  if (method === "aioe/projects.setSchedule") {
+    const { path, settings } = params ?? {};
+    if (!settings?.run || settings.persona !== null || settings.prompt !== null) return refuse("Only a task that is a run can be saved here");
+    const task = { path, name: settings.name, settings, problems: [], uncommitted: false, contentHash: `hash-${store.calls.length}`, confirmed: true, nextAt: settings.on ? "2026-12-31T02:00:00.000Z" : null, limits: { toolCalls: 30, minutes: 15 }, lastRun: null };
+    store.tasks = [...store.tasks.filter((each) => each.path !== path), task];
+    return { result: { task } };
+  }
+  if (method === "aioe/projects.run") {
+    const found = store.runs.find((each) => each.runId === params?.runId);
+    return found ? { result: { run: found } } : refuse(`No run ${params?.runId}`, "not_found");
+  }
+  if (method === "aioe/projects.stopRun") {
+    const found = store.runs.find((each) => each.runId === params?.runId);
+    if (!found || found.status === "finished") return refuse("That run is not going");
+    found.stopping = params.when;
+    return { result: { run: found } };
+  }
+  const name = params?.project;
+  if (!store.projects.some((each) => each.name === name)) return refuse(`${name} is not a project`);
+  const queue = queueOf(store, name);
+  const changed = { method: "aioe/notifications/queue-changed", params: { project: name } };
+  if (method === "aioe/projects.queue") return { result: { queue: queueAnswer(store, name) } };
+  if (method === "aioe/projects.changeQueue") {
+    const before = queue.tickets.map((each) => ({ ...each }));
+    const why = edit(queue.tickets, params.change ?? {}, "user");
+    if (why) return refuse(why);
+    const change = { changeId: `change-${store.calls.length}`, at: "2026-12-30T09:30:00.000Z", by: "user", sessionId: null, app: "workshop", edit: params.change, undone: false, before };
+    queue.changes.unshift(change);
+    const { before: _, ...made } = change;
+    return { result: { queue: queueAnswer(store, name), change: made }, notify: changed };
+  }
+  if (method === "aioe/projects.undoQueueChange") {
+    const change = queue.changes.find((each) => each.changeId === params.changeId);
+    if (!change || change.undone) return refuse("That change can't be undone");
+    const issues = change.edit.issues;
+    if (change.edit.action === "add") queue.tickets.splice(0, queue.tickets.length, ...queue.tickets.filter((each) => !issues.includes(each.issue)));
+    else {
+      if (change.edit.action === "move") queue.tickets.splice(0, queue.tickets.length, ...queue.tickets.filter((each) => !issues.includes(each.issue)));
+      putBack(queue.tickets, change.before, issues);
+    }
+    change.undone = true;
+    return { result: { queue: queueAnswer(store, name) }, notify: changed };
+  }
+  if (method === "aioe/projects.markQueueSeen") {
+    for (const each of queue.tickets) if (params.issues.includes(each.issue)) each.unseen = false;
+    return { result: { queue: queueAnswer(store, name) }, notify: changed };
+  }
+  if (method === "aioe/projects.runs") return { result: { runs: store.runs.filter((each) => each.project === name).map(summary), flaky: store.flaky.filter((each) => each.project === name) } };
+  if (method === "aioe/projects.startRun") {
+    if (queue.tickets.length === 0) return refuse("Nothing is queued");
+    if (store.runs.some((each) => each.project === name && each.status !== "finished")) return refuse(`${name}'s run is already going`);
+    const warnings = queueAnswer(store, name).warnings;
+    if (warnings.length) return refuse(warnings[0]);
+    const started = run({ runId: `run-${store.runs.length + 1}`, project: name, queuedAt: "2026-12-30T10:00:00.000Z", startedAt: "2026-12-30T10:00:00.000Z" });
+    store.runs.unshift(started);
+    return { result: { run: started } };
+  }
+  return refuse(`${method} is not faked`, "unavailable");
+}
+
+/** Sends the app a notification from the host, as the shell passes the engine's on (apps spec E16.4). */
+async function tellApp(host, method, params) {
+  await host.page.evaluate(([method, params]) => document.getElementById("app").contentWindow.postMessage({ jsonrpc: "2.0", method, params }, "*"), [method, params]);
 }
 
 /**
@@ -170,7 +325,7 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
         if (ours) {
           const answer = await window.__workshopFake(message);
           const reply = { jsonrpc: "2.0", id: message.id, ...(answer.error ? { error: answer.error } : { result: answer.result }) };
-          return answer.notify ? [reply, { jsonrpc: "2.0", method: answer.notify, params: {} }] : [reply];
+          return answer.notify ? [reply, { jsonrpc: "2.0", ...answer.notify }] : [reply];
         }
         const replies = await receive(message);
         if (method !== "ui/initialize") return replies;
@@ -206,4 +361,7 @@ async function finish(host) {
   assert.equal(teardown.answered, true, "it answered ui/resource-teardown");
 }
 
-module.exports = { madeUpStore, startWorkshop, githubCalls, finish, GITHUB_TOOLS };
+/** The calls to one of the engine's `aioe/projects.*` methods the store answered, their params each. */
+const projectCalls = (store, method) => store.calls.filter((call) => call.method === `aioe/projects.${method}`).map((call) => call.params);
+
+module.exports = { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };

@@ -63,7 +63,7 @@ test("on a phone, a long press on a ticket moves it with a picker of columns", o
     const picker = frame.getByRole("dialog", { name: "Move #1" });
     await picker.waitFor();
     assert.equal(await frame.getByRole("dialog", { name: "Issue #1" }).count(), 0, "the long press opened nothing else");
-    assert.deepEqual(await picker.getByRole("button").allTextContents(), ["Needs triage", "Ready for agent", "Ready for human", "Needs info", "Cancel"]);
+    assert.deepEqual(await picker.getByRole("button").allTextContents(), ["Queue", "Needs triage", "Ready for agent", "Ready for human", "Needs info", "Cancel"]);
     assert.equal(await picker.getByRole("button", { name: "Needs triage" }).isDisabled(), true, "its own column");
 
     await picker.getByRole("button", { name: "Ready for human" }).click();

@@ -55,3 +55,67 @@ test("GitHub's answers are read from JSON text or structured content, under any 
   assert.equal(B.toolError({ isError: true, content: [{ type: "text", text: "Not Found" }] }), "Not Found");
   assert.equal(B.toolError(asText({})), null);
 });
+
+test("the Queue holds the queued tickets in the queue's order, whatever the filter, and they leave their columns", () => {
+  const issues = [issue(1, ["needs-triage"], "Boil"), issue(2, ["ready-for-agent"]), issue(3, ["ready-for-agent"])];
+  const tickets = [{ issue: 3, budget: 15 }, { issue: 9, budget: 4 }, { issue: 1, budget: 15 }];
+  const arranged = B.arrange(issues, "Pour", tickets);
+  assert.deepEqual(arranged.queue.map((each) => each.number), [3, 9, 1]);
+  assert.equal(arranged.queue[1].missing, true, "a ticket the board doesn't hold stands in");
+  assert.equal(arranged.queue[2].ticket.budget, 15);
+  assert.deepEqual(B.arrange(issues, B.ALL_MILESTONES, tickets)["ready-for-agent"].map((each) => each.number), [2]);
+});
+
+test("queuing gives a ticket ready-for-agent, and a drop's place is counted as the engine's move counts it", () => {
+  assert.deepEqual(B.queueLabels(["needs-triage", "bug"]), ["bug", "ready-for-agent"]);
+  assert.deepEqual(B.queueLabels(["ready-for-agent", "bug"]), ["ready-for-agent", "bug"]);
+  assert.equal(B.moveTo([2, 4, 6], 6, 0), 0);
+  assert.equal(B.moveTo([2, 4, 6], 2, 3), 2);
+  assert.equal(B.moveTo([2, 4, 6], 2, 2), 1);
+  assert.equal(B.moveTo([2, 4, 6], 4, 1), null, "dropped where it is");
+  assert.equal(B.moveTo([2, 4, 6], 4, 2), null, "dropped just after itself");
+  assert.equal(B.ticketTerms({ budget: 4.5, model: "opus", effort: "high" }), "$4.50 · opus · high");
+  assert.equal(B.ticketTerms({ budget: 15, model: null, effort: null }), "$15");
+});
+
+test("an agent's add is found among the changes, newest first, unless undone", () => {
+  const changes = [
+    { changeId: "c3", by: "user", undone: false, edit: { action: "add", issues: [4] } },
+    { changeId: "c2", by: "agent", undone: true, edit: { action: "add", issues: [4] } },
+    { changeId: "c1", by: "agent", undone: false, edit: { action: "add", issues: [4, 6] } },
+  ];
+  assert.equal(B.agentAdd(changes, 4).changeId, "c1");
+  assert.equal(B.agentAdd(changes, 7), null);
+});
+
+test("the clock's time and days make a run task's cron, read back, and say it in words", () => {
+  assert.equal(B.scheduleCron("02:30", "weekdays"), "30 2 * * 1-5");
+  assert.equal(B.scheduleCron("23:05", "daily"), "5 23 * * *");
+  assert.throws(() => B.scheduleCron("25:00", "daily"), /not a time/);
+  assert.deepEqual(B.readCron("30 2 * * 1-5"), { time: "02:30", days: "weekdays" });
+  assert.equal(B.readCron("0 */2 * * *"), null);
+  const settings = B.runTaskSettings("kettle", "02:30", "daily", true);
+  assert.deepEqual(settings, { name: "kettle AFK run", persona: null, prompt: null, run: "kettle", cron: "30 2 * * *", once: null, on: true, app: null, maxToolCalls: null, maxMinutes: null });
+  assert.equal(B.schedulePath("kettle"), "schedules/kettle-afk-run.yaml");
+  const tasks = [{ path: "schedules/morning.yaml", settings: { run: null } }, { path: "schedules/kettle-afk-run.yaml", settings, confirmed: true }];
+  assert.equal(B.runTaskOf(tasks, "kettle").path, "schedules/kettle-afk-run.yaml");
+  assert.equal(B.scheduleText(B.runTaskOf(tasks, "kettle")), "Every day at 02:30");
+  assert.equal(B.scheduleText({ settings: { ...settings, on: false } }), "Every day at 02:30, paused");
+  assert.equal(B.scheduleText({ settings: { ...settings, cron: "0 */2 * * *" } }), "At 0 */2 * * *");
+  assert.equal(B.scheduleText(null), "Not scheduled");
+});
+
+test("a run in words: its state, counts, check time, tickets by outcome and steps", () => {
+  const base = { status: "running", current: 4, stopping: null, usageLimit: null, merged: [2], heldBack: [], failed: [5, 6], end: null, stopped: false };
+  assert.equal(B.runState(base), "Working on #4");
+  assert.equal(B.runState({ ...base, stopping: "after_ticket" }), "Working on #4, stopping after this ticket");
+  assert.equal(B.runState({ ...base, status: "waiting" }), "Waiting in line");
+  assert.equal(B.runState({ ...base, status: "finished", end: { outcome: "push_failed", reason: "the remote moved" } }), "Push failed: the remote moved");
+  assert.equal(B.runCounts(base), "1 merged, 0 held back, 2 failed");
+  assert.equal(B.checkTimeText({ seconds: 365, share: 0.123, slowest: [] }), "6m 05s of checks, 12% of the run");
+  assert.equal(B.liveRun([{ status: "finished" }, base]), base);
+  const groups = B.ticketsByOutcome([{ status: "pushed" }, { status: "held_back" }, { status: "failed" }, { status: "stopped" }]);
+  assert.deepEqual([groups.merged.length, groups.heldBack.length, groups.failed.length, groups.other.length], [1, 1, 1, 1]);
+  assert.equal(B.stepText({ step: "held_back", issue: 3, reason: "it broke the full check" }), "#3 held back: it broke the full check");
+  assert.equal(B.stepText({ step: "checking", issues: [2, 3], check: "quick" }), "Checking #2, #3.");
+});
