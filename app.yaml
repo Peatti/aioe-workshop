@@ -1,0 +1,39 @@
+spec: apps/0.7
+name: workshop
+title: Workshop
+description: "Software work on your GitHub projects: the Issues page with the Queue pinned first, grilling, and AFK runs."
+entry:
+  kind: html
+  path: index.html
+# Apps spec 0.10's `projects` ability: the user's projects, their queues and AFK runs, through the engine. Never git,
+# files or a shell (E16). The newest `spec` an app names is still apps/0.7.
+projects: {}
+connectors:
+  - connector: github
+    tools:
+      - get_me
+      - search_repositories
+      - list_issues
+      - search_issues
+      - issue_read
+      - issue_write
+      - list_label
+      - get_label
+      - label_write
+      - ui_get
+      - sub_issue_write
+      - issue_dependency_read
+      - issue_dependency_write
+      - add_issue_comment
+      - update_issue_status
+    why: To show your projects' issues, labels, milestones and blocked-by links, list your repositories to add one, and move, comment on and close issues when you ask.
+chat:
+  events: {}
+  post: {}
+  cards: {}
+  chats: {}
+  instructions: >-
+    You are beside Workshop, which shows a project's GitHub issues as columns by their triage label (needs-triage,
+    ready-for-agent, ready-for-human, needs-info; wontfix hidden), with the Queue pinned first. When grilling, ask one
+    question at a time as a Choice card, with your recommendation as its pick and a why for each option, and keep the
+    decisions. Cut tickets that each leave the checks green where they can.
