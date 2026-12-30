@@ -13,11 +13,19 @@
 // progress and past runs, each with its tickets, cost, check time and flaky tests, a ticket opening its session.
 // A run starts only from the user's press of Run now (A20).
 //
+// Grilling (ADR-0025): a grilling chat is a project chat of the app's own, started from the Grilling page with
+// `ui/message` naming the project (`_meta["aioe/project"]`, S31), its Choice cards coming to the app as chat events
+// (`cards`). The page shows the open question as a large card, the AI's pick ticked already, room for the user's own
+// answer, Accept (sent into the chat) and Discuss (the chat brought beside Workshop), with the Decided list beside it,
+// on a phone a sheet, where tapping a decision reopens it. Write spec, then Cut tickets, ask the AI for a draft, which
+// opens here to edit; only the user's OK publishes it to GitHub through the connector and queues the tickets in order.
+//
 // The app never touches git, files or a shell: projects through `aioe/projects.*`, issues through the connector. It
 // keeps nothing in the browser's storage (A11).
 "use strict";
 
 const B = window.WorkshopBoard;
+const G = window.WorkshopGrill;
 
 /** How long Undo stays after a move. */
 const UNDO_MS = 6000;
@@ -36,8 +44,14 @@ const REFRESH_MS = 150;
 
 const state = {
   started: false,
-  /** What the host gives: `projects`, and the connector tools granted, `github/<tool>`. */
-  abilities: { projects: false, connectors: [] },
+  /** What the host gives: `projects`, the connector tools granted, `github/<tool>`, and the chat abilities. */
+  abilities: { projects: false, connectors: [], chat: {} },
+  /** The page shown: `issues`, or `grill`. */
+  view: "issues",
+  /** Workshop's own chat beside it (`aioe/notifications/chat-shown`), and its events so far. */
+  chat: { id: null, events: [], loading: false, error: null },
+  /** The Grilling page: see `freshGrill`. */
+  grill: null,
   projects: [],
   projectsError: null,
   /** The picked project's name. */
@@ -81,6 +95,17 @@ const $ = (id) => document.getElementById(id);
 const escape = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+/**
+ * The Grilling page's state for one chat: the idea typed to start one; the answers sent from here (card id to
+ * `{ answer, at }`); the decision reopened; the current card's choice (`{ cardId, picked, own }`); whether the Decided
+ * sheet is open (a phone); where in the chat Write spec and Cut tickets were asked (`null` when not waiting); the
+ * draft open to edit; the spec published; and whether a message or a publish is on its way.
+ */
+function freshGrill(idea = "") {
+  return { idea, sent: {}, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, draft: null, spec: null, posting: false };
+}
+state.grill = freshGrill();
+
 // ---- The host protocol.
 
 let nextId = 1;
@@ -122,6 +147,9 @@ window.addEventListener("message", (event) => {
     applyContext(message.params ?? {});
     return;
   }
+  if (message.method === "aioe/notifications/chat-shown") return void chatShown(typeof message.params?.chat === "string" ? message.params.chat : null);
+  if (message.method === "aioe/notifications/chat-event") return chatEvent(message.params?.event);
+  if (message.method === "aioe/notifications/card-opened") return cardOpened(message.params?.card);
   // A20: ask again rather than guess.
   if (!state.abilities.projects) return;
   if (message.method === "aioe/notifications/projects-changed") void listProjects();
@@ -773,6 +801,284 @@ async function openIssue(number) {
   render();
 }
 
+// ---- Grilling, through Workshop's own chat beside it.
+
+/** Workshop's chat beside it changed (S13, S21): its events are read afresh, and the page's grilling with them. */
+async function chatShown(id) {
+  if (id === state.chat.id) return;
+  state.chat = { id, events: [], loading: id !== null && state.abilities.chat.events === true, error: null };
+  state.grill = freshGrill(id === null ? state.grill.idea : "");
+  render();
+  if (!state.chat.loading) return;
+  const early = [];
+  state.chat.early = early;
+  try {
+    const { events } = await request("aioe/chat.events", {});
+    if (state.chat.id !== id) return;
+    state.chat = { id, events: [...(Array.isArray(events) ? events : []), ...early], loading: false, error: null };
+  } catch (error) {
+    if (state.chat.id !== id) return;
+    state.chat = { id, events: early, loading: false, error: why(error, "read the chat beside it") };
+  }
+  afterEvents();
+}
+
+/** One more event in the chat beside Workshop (S14). */
+function chatEvent(event) {
+  if (!event || typeof event !== "object" || state.chat.id === null) return;
+  if (state.chat.loading) return void state.chat.early?.push(event);
+  state.chat = { ...state.chat, events: [...state.chat.events, event] };
+  afterEvents();
+}
+
+/** The user tapped a card's line in the chat (S18): the Grilling page, with that question up. */
+function cardOpened(card) {
+  if (typeof card !== "string") return;
+  state.view = "grill";
+  const grilling = readGrilling();
+  if (grilling.answers[card] && !grilling.open.includes(card)) state.grill = { ...state.grill, reopened: card };
+  render();
+}
+
+/** What the chat has asked and decided so far, with the answers sent from here. */
+const readGrilling = () => G.readGrilling(state.chat.events, state.grill.sent);
+
+/** After the chat's events change: a draft asked for opens to edit once the AI has written it. */
+function afterEvents() {
+  for (const kind of ["spec", "tickets"]) {
+    const asked = state.grill.asked[kind];
+    if (asked === null) continue;
+    const draft = G.draftOf(state.chat.events, kind, asked);
+    if (!draft) continue;
+    state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: null } };
+    if (!state.grill.draft || state.grill.draft.kind === kind) openDraft(kind, draft);
+  }
+  refresh();
+}
+
+/** The question up now: the decision reopened, or else the oldest one still open; `null` for none. */
+function currentCard(grilling) {
+  const id = state.grill.reopened ?? grilling.open[0] ?? null;
+  return grilling.cards.find((card) => card.id === id) ?? null;
+}
+
+/** The current card's choice: the AI's pick ticked already, or a reopened decision's answer. */
+function choiceFor(card, grilling) {
+  if (state.grill.choice?.cardId !== card.id) {
+    const previous = state.grill.reopened === card.id ? grilling.answers[card.id]?.answer : undefined;
+    state.grill = { ...state.grill, choice: { cardId: card.id, ...G.startingChoice(card, previous) } };
+  }
+  return state.grill.choice;
+}
+
+/** Sends a message into the chat beside Workshop, or starts a project chat with it: whether it went, having said why not. */
+async function post(text, what, meta = null) {
+  if (state.abilities.chat.post !== true) {
+    state.said = `Workshop can't ${what}: it wasn't granted to post in its chats.`;
+    render();
+    return false;
+  }
+  state.grill = { ...state.grill, posting: true };
+  render();
+  try {
+    await request("ui/message", { role: "user", content: [{ type: "text", text }], ...(meta ? { _meta: meta } : {}) });
+    return true;
+  } catch (error) {
+    state.said = error?.code === "busy" ? `The AI is still answering, so Workshop can't ${what} yet. Try again once it has.` : why(error, what);
+    return false;
+  } finally {
+    state.grill = { ...state.grill, posting: false };
+    render();
+  }
+}
+
+/** Starts a grilling chat: a project chat of Workshop's own, in the project picked (S31). */
+async function startGrilling() {
+  const project = currentProject();
+  const idea = state.grill.idea.trim();
+  if (!project || idea === "" || state.grill.posting) return;
+  if (await post(G.startMessage(project.repo, idea), "start a grilling chat", { "aioe/project": project.name })) {
+    if (state.chat.id === null) state.grill = { ...state.grill, idea: "" };
+    state.said = "The grilling has started in the chat beside Workshop. Its questions come here.";
+    render();
+  }
+}
+
+/** Accept: the choice, or the user's own answer, sent into the chat as the answer to the card. */
+async function acceptCard() {
+  const grilling = readGrilling();
+  const card = currentCard(grilling);
+  if (!card || state.grill.posting) return;
+  const choice = choiceFor(card, grilling);
+  const answer = G.chosenAnswer(card, choice.picked, choice.own);
+  if (answer === "") {
+    state.said = "Pick an option, or write your own answer, first.";
+    return render();
+  }
+  const at = state.chat.events.length;
+  const chat = state.chat.id;
+  if (!(await post(G.answerMessage(card, answer), "send the answer")) || state.chat.id !== chat) return;
+  state.grill = { ...state.grill, sent: { ...state.grill.sent, [card.id]: { answer, at } }, reopened: state.grill.reopened === card.id ? null : state.grill.reopened, choice: null };
+  notify("notifications/message", { level: "info", data: { decided: card.id, question: G.questionOf(card.fields), answer } });
+  state.said = `Decided: ${answer}.`;
+  render();
+}
+
+/** Discuss: the chat brought beside Workshop (S23), to talk the question over there. */
+async function discuss() {
+  const chat = state.chat.id;
+  if (chat === null) return;
+  try {
+    await request("aioe/chats.show", { chat });
+    state.said = "Discuss it in the chat beside Workshop. The question stays here until you answer it.";
+  } catch (error) {
+    state.said = error?.code === "not_granted" ? "Open the chat beside Workshop to discuss it: the question stays here until you answer it." : why(error, "open the chat");
+  }
+  render();
+}
+
+/** Write spec or Cut tickets: the AI asked for a draft, which opens here once written. */
+async function askForDraft(kind) {
+  const chat = state.chat.id;
+  const text = kind === "spec" ? G.SPEC_REQUEST : G.ticketsRequest(state.grill.spec);
+  // Asked from here on in the chat, before the message goes: the AI's reply can come before `ui/message` answers.
+  state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: state.chat.events.length } };
+  if (!(await post(text, kind === "spec" ? "ask for the spec" : "ask for the tickets"))) {
+    if (state.chat.id === chat) state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: null } };
+    return render();
+  }
+  if (state.chat.id !== chat) return;
+  state.said = `Asked the AI for the ${kind === "spec" ? "spec" : "tickets"}. The draft opens here for you to edit; nothing is published until you OK it.`;
+  render();
+}
+
+/** Opens a draft the AI wrote, to edit: `{ kind, title, body }` for the spec, `{ kind, tickets }` for the tickets. */
+function openDraft(kind, draft) {
+  if (draft.error) {
+    state.said = `${draft.error} Ask again, or answer in the chat.`;
+    return;
+  }
+  state.grill = {
+    ...state.grill,
+    draft: kind === "spec" ? { kind, title: draft.spec.title, body: draft.spec.body, busy: false, error: null } : { kind, tickets: draft.tickets, typed: {}, published: {}, linked: [], busy: false, error: null },
+  };
+}
+
+/** What stops the tickets draft being published, in words. */
+function draftProblems(draft) {
+  if (draft.kind === "spec") return draft.title.trim() === "" ? ["The spec has no title."] : [];
+  const typed = Object.entries(draft.typed).flatMap(([key, each]) => (each.error ? [`Ticket ${draft.tickets.findIndex((t) => t.key === key) + 1}: ${each.error}`] : []));
+  return [...typed, ...G.ticketProblems(draft.tickets)];
+}
+
+/** The user's OK: the draft published to GitHub, and the tickets queued in order. Only from their press. */
+async function publishDraft() {
+  const draft = state.grill.draft;
+  const project = currentProject();
+  if (!draft || draft.busy) return;
+  if (!project) {
+    state.said = "Pick the project to publish to first.";
+    return render();
+  }
+  const problems = draftProblems(draft);
+  if (problems.length > 0) {
+    state.grill = { ...state.grill, draft: { ...draft, error: problems.join(" ") } };
+    return render();
+  }
+  state.grill = { ...state.grill, draft: { ...draft, busy: true, error: null } };
+  render();
+  if (draft.kind === "spec") await publishSpec(project, draft);
+  else await publishTickets(project, draft);
+}
+
+/** Whether the draft open is still the one being published. */
+const stillPublishing = (draft) => state.grill.draft?.kind === draft.kind && state.grill.draft.busy;
+
+function publishFailed(draft, change) {
+  if (!stillPublishing(draft)) return;
+  state.grill = { ...state.grill, draft: { ...state.grill.draft, ...change, busy: false } };
+  render();
+}
+
+async function publishSpec(project, draft) {
+  let number;
+  try {
+    needTools("issue_write");
+    number = G.createdNumber(await github("issue_write", { method: "create", ...B.where(project.repo), title: draft.title.trim(), body: draft.body }));
+    if (number === null) throw new Error("GitHub didn't say which issue it made");
+  } catch (error) {
+    return publishFailed(draft, { error: why(error, "publish the spec") });
+  }
+  notify("notifications/message", { level: "info", data: { published: "spec", repo: project.repo, issue: number } });
+  state.grill = { ...state.grill, draft: null, spec: { number, title: draft.title.trim() } };
+  state.said = `Published the spec as #${number}. Cut tickets when you're ready.`;
+  tellChat("spec", [number]);
+  render();
+  if (state.project === project.name) void loadBoard();
+}
+
+/**
+ * The tickets, in order: each made on GitHub with `ready-for-agent` (and the spec as its parent), then their blocked-by
+ * links, then queued in that order. A failure stops it, saying why; OK again carries on from there, making nothing twice.
+ */
+async function publishTickets(project, draft) {
+  const at = B.where(project.repo);
+  const published = { ...draft.published };
+  const linked = [...draft.linked];
+  const spec = state.grill.spec;
+  const made = () => draft.tickets.filter((ticket) => published[ticket.key]).map((ticket) => `#${published[ticket.key]}`);
+  const step = async (what, work) => {
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      const so = made().length ? ` Made so far: ${made().join(", ")}; OK again carries on from there.` : "";
+      publishFailed(draft, { published, linked, error: `${why(error, what)}${so}` });
+      return false;
+    }
+  };
+  const links = draft.tickets.flatMap((ticket) => ticket.blockedBy.map((ref) => ({ ticket, ref })));
+  if (!(await step("publish the tickets", () => needTools("issue_write", ...(links.length ? ["issue_dependency_write"] : []))))) return;
+  for (const ticket of draft.tickets) {
+    if (published[ticket.key]) continue;
+    const ok = await step(`publish “${ticket.title}”`, async () => {
+      const value = await github("issue_write", { method: "create", ...at, title: ticket.title.trim(), body: ticket.body, labels: [B.READY_LABEL], ...(spec ? { parent_issue_number: spec.number } : {}) });
+      const number = G.createdNumber(value);
+      if (number === null) throw new Error("GitHub didn't say which issue it made");
+      published[ticket.key] = number;
+    });
+    if (!ok) return;
+  }
+  for (const { ticket, ref } of links) {
+    const related = typeof ref === "number" ? ref : published[ref];
+    const id = `${published[ticket.key]}<${related}`;
+    if (linked.includes(id)) continue;
+    const ok = await step(`link #${published[ticket.key]} as blocked by #${related}`, async () => {
+      await github("issue_dependency_write", { method: "add", type: "blocked_by", ...at, issue_number: published[ticket.key], related_issue_number: related });
+      linked.push(id);
+    });
+    if (!ok) return;
+  }
+  const numbers = draft.tickets.map((ticket) => published[ticket.key]);
+  const toQueue = numbers.filter((number) => !state.queue.tickets.some((each) => each.issue === number));
+  if (toQueue.length > 0 && state.project === project.name) {
+    const change = await changeQueue({ action: "add", issues: toQueue }, "queue the tickets");
+    if (!change) return publishFailed(draft, { published, linked, error: `${state.said} The tickets are on GitHub (${made().join(", ")}); OK again queues them.` });
+  }
+  notify("notifications/message", { level: "info", data: { published: "tickets", repo: project.repo, issues: numbers } });
+  state.grill = { ...state.grill, draft: null };
+  state.said = `Published ${numbers.map((n) => `#${n}`).join(", ")} and queued them in that order.`;
+  tellChat("tickets", numbers);
+  render();
+  if (state.project === project.name) void loadBoard();
+}
+
+/** Tells the chat's AI what was published, with the user's next message, starting no turn (E12.3). */
+function tellChat(kind, numbers) {
+  if (state.abilities.chat.post !== true || state.chat.id === null) return;
+  request("ui/update-model-context", { content: [{ type: "text", text: G.publishedContext(kind, numbers) }] }).catch(() => {});
+}
+
 // ---- Drawing.
 
 let refreshTimer = null;
@@ -780,7 +1086,7 @@ let stale = false;
 let dragging = false;
 
 /** Whether the user is in the middle of something a redraw would break: a drag, a press, a list open, a field. */
-const busy = () => dragging || longPress !== null || ["SELECT", "INPUT"].includes(document.activeElement?.tagName);
+const busy = () => dragging || longPress !== null || ["SELECT", "INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
 
 /** Draws the page again soon, once the user isn't in the middle of something: for what comes in while loading. */
 function refresh() {
@@ -801,12 +1107,36 @@ function caughtUp() {
   if (stale && !busy()) render();
 }
 
+/** The field with the focus, as a selector that finds it again after a redraw, with where its cursor is. */
+function focusOf(field) {
+  if (!field || !["INPUT", "TEXTAREA"].includes(field.tagName) || field.type === "radio" || field.type === "checkbox") return null;
+  const data = ["ticketTitle", "ticketBody", "ticketBlocked"].find((name) => field.dataset[name]);
+  const selector = field.id ? `#${field.id}` : data ? `[data-${data.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(field.dataset[data])}"]` : null;
+  if (!selector) return null;
+  let cursor = null;
+  try {
+    cursor = [field.selectionStart, field.selectionEnd];
+  } catch {}
+  return { selector, cursor };
+}
+
+function refocus(view, { selector, cursor }) {
+  const field = view.querySelector(selector);
+  if (!field || field.disabled) return;
+  field.focus();
+  try {
+    if (cursor && cursor[0] !== null) field.setSelectionRange(cursor[0], cursor[1]);
+  } catch {}
+}
+
 function render() {
   stale = false;
   const view = $("view");
   const columns = view.querySelector(".columns");
   const kept = columns ? { left: columns.scrollLeft, tops: [...columns.querySelectorAll(".cards")].map((each) => each.scrollTop) } : null;
+  const focus = focusOf(document.activeElement);
   view.innerHTML = page();
+  if (focus) refocus(view, focus);
   $("said").textContent = state.said;
   const after = view.querySelector(".columns");
   if (after && kept) {
@@ -822,6 +1152,7 @@ function page() {
     return `<header class="top"><h1>Workshop</h1></header>
       <p class="message">Workshop needs the <b>projects</b> ability, which this Ometto hasn't given it. Once it has, your projects and their issues show here.</p>`;
   }
+  if (state.view === "grill") return `${header()}${state.adding ? addPanel() : ""}${grillPage()}`;
   return `${header()}${state.adding ? addPanel() : ""}${board()}${state.opened ? issuePanel() : ""}${state.runsOpen ? runsPanel() : ""}${state.picker !== null ? pickerSheet() : ""}${undoToast()}`;
 }
 
@@ -833,6 +1164,7 @@ function header() {
   return `<header class="top">
     <h1>Workshop</h1>
     ${picker}
+    <nav class="pages" aria-label="Pages"><button type="button" data-view="issues"${state.view === "issues" ? ' aria-current="page"' : ""}>Issues</button><button type="button" data-view="grill"${state.view === "grill" ? ' aria-current="page"' : ""}>Grilling${openQuestions()}</button></nav>
     <button type="button" id="add" class="add">Add</button>
     ${state.projectsError ? `<p class="message">${escape(state.projectsError)}</p>` : ""}
   </header>`;
@@ -1060,6 +1392,161 @@ function runDetails(opened) {
     ${run.flaky?.length ? `<h3>Flaky tests in this run</h3><ul class="flaky">${run.flaky.map((test) => `<li><code>${escape(test.test)}</code> <span class="quiet">${test.issue === null ? "in the full check" : `in #${test.issue}`}</span></li>`).join("")}</ul>` : ""}`;
 }
 
+/** How many questions are open in the chat beside Workshop, for the Grilling tab. */
+function openQuestions() {
+  if (state.chat.id === null || state.chat.loading) return "";
+  const open = readGrilling().open.length;
+  return open > 0 ? ` <span class="count" aria-label="${open} open">${open}</span>` : "";
+}
+
+/** The Grilling page itself: the question up now, large, with the Decided list beside it (a sheet on a phone), and the steps. */
+function grillPage() {
+  const chat = state.abilities.chat;
+  if (chat.events !== true || chat.cards !== true) {
+    return `<p class="message">Grilling needs Workshop's chat abilities: its chats' events and cards. This Ometto hasn't given them, so grill in the chat itself.</p>`;
+  }
+  if (state.chat.id === null) return grillStart();
+  if (state.chat.loading) return `<p class="quiet">Reading the chat…</p>`;
+  const grilling = readGrilling();
+  const card = currentCard(grilling);
+  const decided = grilling.decided;
+  const list = decidedList(decided, card);
+  const steps = `<div class="actions steps">
+      <button type="button" id="write-spec"${state.grill.posting ? " disabled" : ""}>${state.grill.asked.spec !== null ? "Writing the spec…" : "Write spec"}</button>
+      <button type="button" id="cut-tickets"${state.grill.posting ? " disabled" : ""}>${state.grill.asked.tickets !== null ? "Cutting tickets…" : "Cut tickets"}</button>
+      ${state.grill.spec ? `<span class="quiet">Spec: #${state.grill.spec.number} ${escape(state.grill.spec.title)}</span>` : ""}
+      ${["spec", "tickets"].filter((kind) => !state.grill.draft && G.draftOf(state.chat.events, kind)).map((kind) => `<button type="button" data-open-draft="${kind}">The ${kind === "spec" ? "spec" : "tickets"} draft</button>`).join("")}
+    </div>`;
+  return `${state.chat.error ? `<p class="message">${escape(state.chat.error)}</p>` : ""}
+    <div class="grill">
+      <div class="current">${card ? choiceCard(card, grilling) : `<p class="quiet empty-card">${grilling.cards.length === 0 ? "No question yet. The AI asks them in the chat beside Workshop, one at a time, and each comes here." : "Nothing open. The AI asks the next question in the chat, or offers to write the spec when it thinks the grilling is done."}</p>`}
+        ${steps}
+      </div>
+      ${state.compact ? `<button type="button" id="decided-sheet" class="decided-button">Decided (${decided.length})</button>` : `<aside class="decided" aria-label="Decided">${list}</aside>`}
+    </div>
+    ${state.compact && state.grill.decidedOpen ? `<section class="sheet decided" role="dialog" aria-label="Decided">${list}<button type="button" id="close-decided" class="cancel">Close</button></section>` : ""}
+    ${state.grill.draft ? draftPanel(state.grill.draft) : ""}`;
+}
+
+/** With no chat beside Workshop: what to grill, and Start grilling. */
+function grillStart() {
+  const project = currentProject();
+  if (!project) return `<p class="quiet">Pick or add a project to grill a feature for it.</p>`;
+  return `<section class="panel start-grill" aria-label="Start grilling">
+    <h2>Grill a feature for ${escape(project.repo)}</h2>
+    <p class="quiet">A chat beside Workshop asks you one question at a time, and keeps what you decide. Or open one of Workshop's chats beside it to carry on.</p>
+    <label class="field">What do you want to build? <textarea id="idea" rows="4">${escape(state.grill.idea)}</textarea></label>
+    <div class="actions"><button type="button" id="start-grill"${state.grill.posting || state.grill.idea.trim() === "" ? " disabled" : ""}>${state.grill.posting ? "Starting…" : "Start grilling"}</button></div>
+  </section>`;
+}
+
+/** The decisions so far, each a button that reopens it. */
+function decidedList(decided, card) {
+  const items = decided.length === 0
+    ? `<p class="quiet">Nothing decided yet.</p>`
+    : `<ol class="decisions">${decided.map((each) => `<li><button type="button" class="open" data-reopen="${escape(each.id)}"${card?.id === each.id ? ' aria-current="true"' : ""}><span class="question">${escape(each.question)}</span><b class="answer">${escape(each.answer)}</b></button></li>`).join("")}</ol>`;
+  return `<h2>Decided <span class="count">${decided.length}</span></h2>${items}`;
+}
+
+/** The question up now, as a large Choice card: the AI's pick ticked already, each option's reason, room for your own answer, Accept and Discuss. */
+function choiceCard(card, grilling) {
+  const fields = card.fields;
+  const reopened = state.grill.reopened === card.id;
+  const head = `<h2 class="question">${escape(G.questionOf(fields))}</h2>
+    ${reopened ? `<p class="quiet">Decided before: <b>${escape(grilling.answers[card.id]?.answer ?? "")}</b>. Accept sends the new answer.</p>` : ""}
+    ${fields.context ? `<div class="text context">${escape(fields.context)}</div>` : ""}`;
+  const discussButton = `<button type="button" id="discuss">Discuss</button>`;
+  const cancel = reopened ? `<button type="button" id="keep-decision">Keep it</button>` : "";
+  if (!G.answersHere(fields)) {
+    return `<section class="choice" aria-label="Current question">${head}<p class="quiet">Answer this one in the chat.</p><div class="actions">${discussButton}${cancel}</div></section>`;
+  }
+  const choice = choiceFor(card, grilling);
+  const several = G.isSeveral(fields);
+  const pick = G.pickOf(fields);
+  const options = G.choiceOptions(fields)
+    .map(({ label, hint }) => `<label class="option${pick.includes(label) ? " picked" : ""}">
+        <input type="${several ? "checkbox" : "radio"}" name="choice" data-choice value="${escape(label)}"${choice.picked.includes(label) ? " checked" : ""}>
+        <span><b>${escape(label)}</b>${pick.includes(label) ? ` <span class="recommended">Recommended</span>` : ""}${hint ? `<small class="hint">${escape(hint)}</small>` : ""}</span>
+      </label>`)
+    .join("");
+  return `<section class="choice" aria-label="Current question">
+    ${head}
+    <fieldset class="options"><legend class="sr">Options</legend>${options}</fieldset>
+    ${fields.why ? `<p class="why"><b>Why ${escape(pick.join(", ") || "this")}:</b> ${escape(fields.why)}</p>` : ""}
+    <label class="field">Your own answer, in place of ${several ? "those ticked" : "the one ticked"} <textarea id="own-answer" rows="2">${escape(choice.own)}</textarea></label>
+    <div class="actions"><button type="button" id="accept" class="primary"${state.grill.posting ? " disabled" : ""}>Accept</button>${discussButton}${cancel}</div>
+  </section>`;
+}
+
+/** A draft to edit, then OK: nothing is published before the OK. */
+function draftPanel(draft) {
+  const repo = currentProject()?.repo ?? "";
+  const problems = draft.kind === "tickets" ? draftProblems(draft) : [];
+  const body = draft.kind === "spec"
+    ? `<label class="field">Title <input type="text" id="draft-title" value="${escape(draft.title)}"></label>
+       <label class="field">Text <textarea id="draft-body" rows="14">${escape(draft.body)}</textarea></label>`
+    : `<p class="quiet">In the order they will be queued.${state.grill.spec ? ` Each is a sub-issue of #${state.grill.spec.number}.` : ""} Blocked by: their places here, or issues such as #12.</p>
+       <ol class="draft-tickets">${draft.tickets.map((ticket, at) => {
+         const done = draft.published[ticket.key];
+         const key = escape(ticket.key);
+         const typed = draft.typed[ticket.key];
+         return `<li data-key="${key}">
+           <div class="ticket-head"><input type="text" aria-label="Ticket ${at + 1}'s title" data-ticket-title="${key}" value="${escape(ticket.title)}"${done ? " disabled" : ""}>
+             ${done ? `<span class="quiet">#${done}</span>` : `<button type="button" data-ticket-up="${key}" aria-label="Move ticket ${at + 1} up"${at === 0 ? " disabled" : ""}>↑</button><button type="button" data-ticket-down="${key}" aria-label="Move ticket ${at + 1} down"${at === draft.tickets.length - 1 ? " disabled" : ""}>↓</button><button type="button" data-ticket-remove="${key}">Remove</button>`}</div>
+           <textarea aria-label="Ticket ${at + 1}'s text" data-ticket-body="${key}" rows="4"${done ? " disabled" : ""}>${escape(ticket.body)}</textarea>
+           <label class="blocked">Blocked by <input type="text" data-ticket-blocked="${key}" value="${escape(typed?.text ?? G.blockedByText(ticket, draft.tickets))}"${done ? " disabled" : ""}></label>
+         </li>`;
+       }).join("")}</ol>
+       <div id="draft-problems">${problemsText(problems)}</div>`;
+  const title = draft.kind === "spec" ? "Spec draft" : "Tickets draft";
+  const ok = draft.kind === "spec" ? "OK, publish the spec" : "OK, publish and queue";
+  return `<section class="panel issue draft" role="dialog" aria-label="${title}">
+    <div class="panel-head"><h2>${title}</h2><button type="button" id="close-draft">Close</button></div>
+    <p class="quiet">Edit it, then OK it. Nothing goes to GitHub${repo ? ` (${escape(repo)})` : ""} until you do.</p>
+    ${draft.error ? `<p class="message">${escape(draft.error)}</p>` : ""}
+    ${body}
+    <div class="actions"><button type="button" id="publish-draft" class="primary"${draft.busy || problems.length ? " disabled" : ""}>${draft.busy ? "Publishing…" : ok}</button></div>
+  </section>`;
+}
+
+const problemsText = (problems) => problems.map((problem) => `<p class="message">${escape(problem)}</p>`).join("");
+
+/** The tickets draft's problems, and whether it can be OK'd, shown again in place as the user types. */
+function showDraftProblems() {
+  const draft = state.grill.draft;
+  const place = $("draft-problems");
+  if (draft?.kind !== "tickets" || !place) return;
+  const problems = draftProblems(draft);
+  place.innerHTML = problemsText(problems);
+  const ok = $("publish-draft");
+  if (ok) ok.disabled = draft.busy || problems.length > 0;
+}
+
+/** The tickets draft with one ticket changed. */
+function changeTicket(key, change) {
+  const draft = state.grill.draft;
+  if (draft?.kind !== "tickets") return;
+  state.grill = { ...state.grill, draft: { ...draft, tickets: draft.tickets.map((each) => (each.key === key ? { ...each, ...change } : each)) } };
+}
+
+/** Blocked-by links as typed: kept as typed, and read into the ticket when they make sense. */
+function typeBlockedBy(key, text) {
+  const draft = state.grill.draft;
+  if (draft?.kind !== "tickets") return;
+  const read = G.readBlockedByText(text, draft.tickets);
+  const typed = { ...draft.typed, [key]: { text, error: read.error ?? null } };
+  state.grill = { ...state.grill, draft: { ...draft, typed } };
+  if (!read.error) changeTicket(key, { blockedBy: read.blockedBy });
+}
+
+/** After the order of the tickets changes, links typed are shown again from the tickets, by their new places. */
+function retypeTickets(tickets) {
+  const draft = state.grill.draft;
+  const typed = Object.fromEntries(Object.entries(draft.typed).filter(([, each]) => each.error));
+  state.grill = { ...state.grill, draft: { ...draft, tickets, typed, error: null } };
+  render();
+}
+
 /** A time from the engine, in the user's words. */
 function when(at) {
   const date = new Date(at);
@@ -1092,6 +1579,43 @@ $("view").addEventListener("click", (event) => {
     return render();
   }
   if (target.id === "undo") return void undoMove();
+  if (target.dataset.view) {
+    state.view = target.dataset.view === "grill" ? "grill" : "issues";
+    return render();
+  }
+  if (target.id === "start-grill") return void startGrilling();
+  if (target.id === "accept") return void acceptCard();
+  if (target.id === "discuss") return void discuss();
+  if (target.dataset.reopen) {
+    const open = readGrilling().open.includes(target.dataset.reopen);
+    state.grill = { ...state.grill, reopened: open ? null : target.dataset.reopen, decidedOpen: false };
+    return render();
+  }
+  if (target.id === "keep-decision") {
+    state.grill = { ...state.grill, reopened: null };
+    return render();
+  }
+  if (target.id === "decided-sheet" || target.id === "close-decided") {
+    state.grill = { ...state.grill, decidedOpen: target.id === "decided-sheet" };
+    return render();
+  }
+  if (target.id === "write-spec") return void askForDraft("spec");
+  if (target.id === "cut-tickets") return void askForDraft("tickets");
+  if (target.dataset.openDraft) {
+    const kind = target.dataset.openDraft;
+    openDraft(kind, G.draftOf(state.chat.events, kind));
+    return render();
+  }
+  if (target.id === "close-draft") {
+    state.grill = { ...state.grill, draft: null };
+    return render();
+  }
+  if (target.id === "publish-draft") return void publishDraft();
+  if (target.dataset.ticketUp || target.dataset.ticketDown) {
+    const key = target.dataset.ticketUp ?? target.dataset.ticketDown;
+    return retypeTickets(G.moveTicket(state.grill.draft.tickets, key, target.dataset.ticketUp ? -1 : 1));
+  }
+  if (target.dataset.ticketRemove) return retypeTickets(G.removeTicket(state.grill.draft.tickets, target.dataset.ticketRemove));
   if (target.id === "run-now") return void runNow();
   if (target.dataset.stop) return void stopRun(target.dataset.runId, target.dataset.stop);
   if (target.id === "clock") return state.clock ? ((state.clock = null), render()) : openClock();
@@ -1135,12 +1659,32 @@ $("view").addEventListener("focusout", () => setTimeout(caughtUp, 0));
 
 // The clock's fields, kept as they change, so a redraw keeps them.
 $("view").addEventListener("input", (event) => {
-  if (event.target.id === "clock-time" && state.clock) state.clock = { ...state.clock, time: event.target.value };
+  const field = event.target;
+  if (field.id === "clock-time" && state.clock) state.clock = { ...state.clock, time: field.value };
+  // The grilling's fields: kept as typed, drawn again only once the field is left.
+  if (field.id === "idea") {
+    state.grill = { ...state.grill, idea: field.value };
+    const start = $("start-grill");
+    if (start) start.disabled = state.grill.posting || field.value.trim() === "";
+  }
+  if (field.id === "own-answer" && state.grill.choice) state.grill = { ...state.grill, choice: { ...state.grill.choice, own: field.value } };
+  const draft = state.grill.draft;
+  if (draft?.kind === "spec" && field.id === "draft-title") state.grill = { ...state.grill, draft: { ...draft, title: field.value } };
+  if (draft?.kind === "spec" && field.id === "draft-body") state.grill = { ...state.grill, draft: { ...draft, body: field.value } };
+  if (field.dataset.ticketTitle) changeTicket(field.dataset.ticketTitle, { title: field.value });
+  if (field.dataset.ticketBody) changeTicket(field.dataset.ticketBody, { body: field.value });
+  if (field.dataset.ticketBlocked) typeBlockedBy(field.dataset.ticketBlocked, field.value);
+  if (field.dataset.ticketTitle || field.dataset.ticketBlocked) showDraftProblems();
 });
 // (`change` below catches the time too, for a browser that sends no `input` for a time field.)
 
 $("view").addEventListener("change", (event) => {
   if (event.target.id === "project") return void pick(event.target.value);
+  if (event.target.dataset.choice !== undefined && state.grill.choice) {
+    const ticked = [...document.querySelectorAll("input[data-choice]")].filter((each) => each.checked).map((each) => each.value);
+    state.grill = { ...state.grill, choice: { ...state.grill.choice, picked: ticked } };
+    return;
+  }
   if (state.clock && event.target.id === "clock-time") state.clock = { ...state.clock, time: event.target.value };
   if (state.clock && event.target.id === "clock-days") state.clock = { ...state.clock, days: event.target.value };
   if (state.clock && event.target.id === "clock-on") state.clock = { ...state.clock, on: event.target.checked };
@@ -1288,6 +1832,7 @@ async function start() {
   state.abilities = {
     projects: apps?.projects === true,
     connectors: Array.isArray(apps?.connectors) ? apps.connectors.filter((tool) => typeof tool === "string") : [],
+    chat: apps?.chat && typeof apps.chat === "object" ? apps.chat : {},
   };
   state.started = true;
   render();

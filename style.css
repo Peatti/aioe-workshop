@@ -95,3 +95,36 @@ body.phone .issue { inset: 0; width: auto; max-height: none; border-radius: 0; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0; }
 .facts dt { color: var(--quiet); }
 .facts dd { margin: 0; }
+
+/* Grilling: the question up now, large, the Decided list beside it (a sheet on a phone), and the drafts. */
+.pages { display: flex; gap: 4px; }
+.pages button[aria-current="page"] { border-color: var(--accent); color: var(--accent); }
+.pages .count { color: var(--quiet); }
+textarea, input[type="text"] { font: inherit; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+.field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.grill { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
+.choice { background: var(--panel); border-radius: 10px; padding: 18px; }
+.choice .question { font-size: 20px; margin-bottom: 10px; }
+.choice .context { margin: 0 0 10px; }
+.options { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.option { display: flex; gap: 10px; align-items: flex-start; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; font-size: 15px; }
+.option:has(input:checked) { border-color: var(--accent); }
+.option input { margin-top: 4px; }
+.option .hint { display: block; color: var(--quiet); font-size: 13px; }
+.recommended { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 0 6px; }
+.choice .why { margin: 10px 0 0; }
+.steps { margin-top: 12px; }
+.empty-card { background: var(--panel); border-radius: 10px; padding: 18px; margin: 0; }
+.decided { background: var(--panel); border-radius: 8px; padding: 10px; }
+.decisions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.decisions button.open { display: block; width: 100%; text-align: left; background: var(--bg); }
+.decisions button[aria-current="true"] { border-color: var(--accent); }
+.decisions .question { display: block; color: var(--quiet); font-size: 12px; }
+.decided-button { justify-self: start; }
+.draft { width: min(720px, calc(100% - 24px)); }
+.draft-tickets { padding-left: 20px; display: flex; flex-direction: column; gap: 12px; }
+.ticket-head { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
+.draft-tickets .blocked { display: flex; gap: 6px; align-items: center; margin-top: 4px; white-space: nowrap; }
+body.phone .grill { grid-template-columns: 1fr; }
+body.phone .sheet.decided { max-height: 70%; overflow: auto; }
