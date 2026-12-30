@@ -59,8 +59,9 @@ const state = {
   queueing: false,
   /** The project's runs (`aioe/projects.runs`), newest first, its flaky tests, and the live run's last step in words. */
   runs: { list: [], flaky: [], error: null, step: null },
-  /** Whether Run now has been pressed and the engine hasn't answered yet. */
+  /** Whether Run now has been pressed and the engine hasn't answered yet; the same for Stop. */
   starting: false,
+  stopping: false,
   /** The project's run task (`aioe/projects.schedule`), or `null`. */
   schedule: { task: null, error: null },
   /** The clock's form, while open: `{ time, days, on, busy, error }`. */
@@ -148,7 +149,7 @@ function why(error, what) {
     case "unavailable":
       return `Workshop couldn't ${what}: GitHub or the engine can't be reached just now.`;
     case "not_found":
-      return `Workshop couldn't ${what}: GitHub didn't find it.`;
+      return `Workshop couldn't ${what}: it wasn't found.`;
     default:
       return `Workshop couldn't ${what}: ${error?.message ?? "no reason given"}.`;
   }
@@ -195,6 +196,8 @@ async function pick(name) {
   state.said = "";
   state.phoneColumn = 0;
   state.queue = { tickets: [], changes: [], warnings: [], loaded: false, error: null };
+  state.queueing = false;
+  state.stopping = false;
   state.runs = { list: [], flaky: [], error: null, step: null };
   state.schedule = { task: null, error: null };
   state.clock = null;
@@ -372,12 +375,12 @@ async function move(number, to, before = null) {
   if (!issue || from === to) return;
   if (state.writing.has(number)) return stillMoving(number);
   const repo = state.board.repo;
-  const before_ = issue.labels;
-  const after = B.relabel(before_, to);
-  await setLabels(repo, number, before_, after, `move #${number} to ${titleOfColumn(to)}`);
+  const labels = issue.labels;
+  const after = B.relabel(labels, to);
+  await setLabels(repo, number, labels, after, `move #${number} to ${titleOfColumn(to)}`);
   if (state.board.repo !== repo || issueOf(number)?.labels !== after) return;
   notify("notifications/message", { level: "info", data: { moved: number, repo, from: titleOfColumn(from), to: titleOfColumn(to), labels: after } });
-  offerUndo({ repo, number, text: `Moved #${number} to ${titleOfColumn(to)}.`, labels: { before: before_, after }, changeId: null });
+  offerUndo({ repo, number, text: `Moved #${number} to ${titleOfColumn(to)}.`, labels: { before: labels, after }, changeId: null });
 }
 
 function stillMoving(number) {
@@ -494,17 +497,28 @@ async function setLabels(repo, number, before, after, what) {
 const queuedTicket = (number) => state.queue.tickets.find((ticket) => ticket.issue === number) ?? null;
 const list = (value) => (Array.isArray(value) ? value : []);
 
-function setQueue(queue) {
+/**
+ * The order the queue's answers were asked for in, so an older answer arriving late never replaces a newer one: each
+ * call takes `askQueue()` before it asks, and `setQueue` keeps only an answer asked for after the one shown.
+ */
+let queueAsked = 0;
+let queueShown = 0;
+const askQueue = () => ++queueAsked;
+
+function setQueue(queue, asked) {
+  if (asked < queueShown) return;
+  queueShown = asked;
   state.queue = { tickets: list(queue?.tickets), changes: list(queue?.changes), warnings: list(queue?.warnings).filter((each) => typeof each === "string"), loaded: true, error: null };
 }
 
 async function loadQueue() {
   const project = state.project;
   if (project === null) return;
+  const asked = askQueue();
   try {
     const { queue } = await request("aioe/projects.queue", { project });
     if (state.project !== project) return;
-    setQueue(queue);
+    setQueue(queue, asked);
   } catch (error) {
     if (state.project !== project) return;
     state.queue = { ...state.queue, loaded: true, error: why(error, `read ${project}'s queue`) };
@@ -521,10 +535,11 @@ async function changeQueue(change, what) {
     return null;
   }
   state.queueing = true;
+  const asked = askQueue();
   try {
     const answer = await request("aioe/projects.changeQueue", { project, change });
     if (state.project !== project) return null;
-    setQueue(answer?.queue);
+    setQueue(answer?.queue, asked);
     render();
     return answer?.change ?? null;
   } catch (error) {
@@ -534,17 +549,18 @@ async function changeQueue(change, what) {
     }
     return null;
   } finally {
-    state.queueing = false;
+    if (state.project === project) state.queueing = false;
   }
 }
 
 /** Undoes one change to the queue: whether it was undone, having said why not. */
 async function undoQueueChange(changeId, what) {
   const project = state.project;
+  const asked = askQueue();
   try {
     const { queue } = await request("aioe/projects.undoQueueChange", { project, changeId });
     if (state.project !== project) return false;
-    setQueue(queue);
+    setQueue(queue, asked);
     render();
     return true;
   } catch (error) {
@@ -559,19 +575,24 @@ async function undoQueueChange(changeId, what) {
 /** The user has seen a ticket an agent added. */
 async function markSeen(number) {
   const project = state.project;
+  const asked = askQueue();
   try {
     const { queue } = await request("aioe/projects.markQueueSeen", { project, issues: [number] });
     if (state.project !== project) return;
-    setQueue(queue);
+    setQueue(queue, asked);
   } catch (error) {
     if (state.project === project) state.said = why(error, `mark #${number} seen`);
   }
   render();
 }
 
-/** Undoes the agent's change that added a ticket, or, with that change no longer listed, takes the ticket out. */
+/**
+ * Undoes the agent's change that added a ticket; or, when that change added others too, or is no longer listed, takes
+ * just this ticket out, so Undo on one ticket never takes out another.
+ */
 async function undoAgentAdd(number) {
-  const change = B.agentAdd(state.queue.changes, number);
+  const found = B.agentAdd(state.queue.changes, number);
+  const change = found && found.edit.issues.length === 1 ? found : null;
   const done = change
     ? await undoQueueChange(change.changeId, `undo the agent's change that queued #${number}`)
     : (await changeQueue({ action: "remove", issues: [number] }, `take #${number} out of the queue`)) !== null;
@@ -632,6 +653,8 @@ async function runNow() {
 /** Stop the live run, now or after the ticket it is working on: the user's press. */
 async function stopRun(runId, when) {
   const project = state.project;
+  if (state.stopping) return;
+  state.stopping = true;
   try {
     const { run } = await request("aioe/projects.stopRun", { runId, when });
     if (state.project !== project) return;
@@ -639,20 +662,26 @@ async function stopRun(runId, when) {
     state.said = when === "now" ? "Stopping the run now." : "The run stops after this ticket.";
   } catch (error) {
     if (state.project === project) state.said = why(error, "stop the run");
+  } finally {
+    if (state.project === project) state.stopping = false;
   }
   render();
 }
+
+let runAsked = 0;
 
 async function openRun(runId) {
   const keep = state.runOpened?.runId === runId ? state.runOpened.run : null;
   state.runOpened = { runId, run: keep, loading: keep === null, error: null };
   render();
+  const asked = ++runAsked;
   try {
     const { run } = await request("aioe/projects.run", { runId });
-    if (state.runOpened?.runId !== runId) return;
+    // A later read of the run, asked for since, has the newer run.
+    if (state.runOpened?.runId !== runId || asked !== runAsked) return;
     state.runOpened = { runId, run, loading: false, error: null };
   } catch (error) {
-    if (state.runOpened?.runId !== runId) return;
+    if (state.runOpened?.runId !== runId || asked !== runAsked) return;
     state.runOpened = { ...state.runOpened, loading: false, error: why(error, "read the run") };
   }
   refresh();
@@ -660,10 +689,13 @@ async function openRun(runId) {
 
 /** A run's ticket opens its session beside Workshop, when the host lets it; otherwise says where to find it. */
 async function openSession(sessionId, number) {
+  const project = state.project;
   try {
     await request("aioe/chats.show", { chat: sessionId });
+    if (state.project !== project) return;
     state.said = `#${number}'s session is beside Workshop.`;
   } catch (error) {
+    if (state.project !== project) return;
     state.said =
       error?.code === "not_found" || error?.code === "not_granted"
         ? `Ometto puts only Workshop's own chats beside it. #${number}'s session is ${sessionId}: open it from the chat list.`
@@ -701,7 +733,7 @@ async function saveClock() {
   if (!clock || clock.busy || project === null) return;
   let settings;
   try {
-    settings = B.runTaskSettings(project, clock.time, clock.days, clock.on);
+    settings = B.runTaskSettings(project, clock.time, clock.days, clock.on, state.schedule.task?.settings ?? null);
   } catch (error) {
     state.clock = { ...clock, error: error.message };
     return render();
@@ -905,8 +937,8 @@ function liveRunBox(run) {
     <span class="quiet">${escape(B.runCounts(run))}${run.cost !== null && run.cost !== undefined ? ` · ${escape(B.money(run.cost))}` : ""}</span>
     ${step ? `<p class="step">${escape(step)}</p>` : ""}
     <div class="actions">
-      ${run.status === "running" && stoppable ? `<button type="button" data-stop="after_ticket" data-run-id="${escape(run.runId)}">Stop after this ticket</button>` : ""}
-      ${run.stopping !== "now" ? `<button type="button" data-stop="now" data-run-id="${escape(run.runId)}">Stop now</button>` : ""}
+      ${run.status === "running" && stoppable ? `<button type="button" data-stop="after_ticket" data-run-id="${escape(run.runId)}"${state.stopping ? " disabled" : ""}>Stop after this ticket</button>` : ""}
+      ${run.stopping !== "now" ? `<button type="button" data-stop="now" data-run-id="${escape(run.runId)}"${state.stopping ? " disabled" : ""}>Stop now</button>` : ""}
     </div>
   </div>`;
 }
@@ -1105,6 +1137,7 @@ $("view").addEventListener("focusout", () => setTimeout(caughtUp, 0));
 $("view").addEventListener("input", (event) => {
   if (event.target.id === "clock-time" && state.clock) state.clock = { ...state.clock, time: event.target.value };
 });
+// (`change` below catches the time too, for a browser that sends no `input` for a time field.)
 
 $("view").addEventListener("change", (event) => {
   if (event.target.id === "project") return void pick(event.target.value);

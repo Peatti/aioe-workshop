@@ -162,14 +162,19 @@
     return { time: `${match[2].padStart(2, "0")}:${match[1].padStart(2, "0")}`, days: days.key };
   }
 
-  /** A run task's settings as the clock sets them: the project's run, at a time on the days, on or paused. */
-  function runTaskSettings(project, time, days, on) {
-    return { name: `${project} AFK run`, persona: null, prompt: null, run: project, cron: scheduleCron(time, days), once: null, on: on === true, app: null, maxToolCalls: null, maxMinutes: null };
+  /**
+   * A run task's settings as the clock sets them: the project's run, at a time on the days, on or paused. Given the
+   * task's settings now, only its time and whether it is on change.
+   */
+  function runTaskSettings(project, time, days, on, now = null) {
+    const fresh = { name: `${project} AFK run`, persona: null, prompt: null, run: project, app: null, maxToolCalls: null, maxMinutes: null };
+    return { ...fresh, ...(now ?? {}), persona: null, prompt: null, run: project, cron: scheduleCron(time, days), once: null, on: on === true };
   }
 
-  /** The project's run task, among `aioe/projects.schedule`'s, or `null`. */
+  /** The project's run task, among `aioe/projects.schedule`'s, or the one at Workshop's path for it if unreadable; or `null`. */
   function runTaskOf(tasks, project) {
-    return (Array.isArray(tasks) ? tasks : []).find((task) => task?.settings?.run === project) ?? null;
+    const all = Array.isArray(tasks) ? tasks : [];
+    return all.find((task) => task?.settings?.run === project) ?? all.find((task) => task?.settings === null && task.path === schedulePath(project)) ?? null;
   }
 
   /** A run task in words, for beside the clock: "Weekdays at 02:00", "Paused", "Not scheduled". */

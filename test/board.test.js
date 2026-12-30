@@ -119,3 +119,11 @@ test("a run in words: its state, counts, check time, tickets by outcome and step
   assert.equal(B.stepText({ step: "held_back", issue: 3, reason: "it broke the full check" }), "#3 held back: it broke the full check");
   assert.equal(B.stepText({ step: "checking", issues: [2, 3], check: "quick" }), "Checking #2, #3.");
 });
+
+test("changing a run task keeps its other settings, and one that can't be read is still found at Workshop's path", () => {
+  const now = { name: "Night kettle", persona: null, prompt: null, run: "kettle", cron: "0 1 * * *", once: null, on: true, app: null, maxToolCalls: null, maxMinutes: 90, notifyWhenFinished: true };
+  assert.deepEqual(B.runTaskSettings("kettle", "03:00", "weekdays", false, now), { ...now, cron: "0 3 * * 1-5", on: false });
+  const unreadable = { path: "schedules/kettle-afk-run.yaml", settings: null, problems: ["L14: a bad cron"] };
+  assert.equal(B.runTaskOf([unreadable], "kettle"), unreadable);
+  assert.equal(B.runTaskOf([unreadable], "teapot"), null);
+});

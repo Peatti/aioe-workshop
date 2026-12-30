@@ -115,6 +115,15 @@ test("a ticket an agent added is marked until seen, and its Undo takes it out", 
     await frame.getByText("Took #6 out of the queue, as the agent had queued it.").waitFor();
     // Out of the queue, it is back in its label's column.
     await frame.locator('.column[data-column="needs-triage"] .card[data-number="6"]').waitFor();
+
+    // An agent's change that queued two: Undo on one takes out only that one.
+    store.queues.kettle.tickets.push(ticket(1, { addedBy: "agent", addedIn: "s-chat-1", unseen: true }), ticket(3, { addedBy: "agent", addedIn: "s-chat-1", unseen: true }));
+    store.queues.kettle.changes.unshift({ changeId: "agent-3", at: "2026-12-30T09:50:00.000Z", by: "agent", sessionId: "s-chat-1", app: null, edit: { action: "add", issues: [1, 3] }, undone: false, before: [] });
+    await tellApp(host, "aioe/notifications/queue-changed", { project: "kettle" });
+    await poll(() => queueOrder(frame)).toEqual([2, 4, 1, 3]);
+    await mark(1).getByRole("button", { name: "Undo" }).click();
+    await poll(() => queueOrder(frame)).toEqual([2, 4, 3]);
+    assert.deepEqual(projectCalls(store, "changeQueue").at(-1), { project: "kettle", change: { action: "remove", issues: [1] } });
   } finally {
     await finish(host);
   }
