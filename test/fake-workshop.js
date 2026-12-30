@@ -1,0 +1,199 @@
+// Workshop in the apps test kit's fake host, with a fake engine's projects and a fake GitHub over made-up issues.
+//
+// The kit's fake host (apps test kit 0.10.0) doesn't answer `aioe/projects.*` yet, nor give the `projects` ability in
+// its capability, and its fake connector gateway has no `github` connector. So, as an engine and GitHub's MCP server
+// would, this answers them in the fake host's page: it takes the app's `aioe/projects.*` calls and its
+// `aioe/connectors.call`s to `github` before the fake host sees them, answering from a store of made-up projects,
+// repositories and issues kept here in the test, and adds `projects` and the `github` tools to the capability the
+// fake host's `ui/initialize` answer gives. Everything else (the handshake, teardown, the record) is the fake host's.
+// Once started, the app's frame is loaded again, so it starts with the fuller capability.
+
+const { APP, kit } = require("./kit.js");
+
+/** Made-up data: a GitHub user, their repositories, the projects added, and each repository's issues and milestones. */
+function madeUpStore() {
+  return {
+    login: "ada-example",
+    repos: [
+      { full_name: "ada-example/kettle", description: "A kettle that boils on time." },
+      { full_name: "ada-example/teapot", description: "Brews tea in the fake host." },
+    ],
+    projects: [project("kettle", "ada-example/kettle")],
+    milestones: {
+      "ada-example/kettle": [
+        { number: 1, title: "Boil" },
+        { number: 2, title: "Pour" },
+      ],
+    },
+    issues: {
+      "ada-example/kettle": [
+        issue(1, "Fill the kettle", ["needs-triage"], "Boil", [], "It should fill to the line.", [{ user: { login: "bo-example" }, body: "Which line?" }]),
+        issue(2, "Switch it on", ["ready-for-agent", "enhancement"], "Boil", [1]),
+        issue(3, "Wait for the click", ["ready-for-human"], "Pour", [2, 1]),
+        issue(4, "Pour into the cup", ["needs-info"], null, []),
+        issue(5, "Make it whistle", ["wontfix"], null, []),
+        issue(6, "Warm the pot", [], "Pour", []),
+      ],
+      "ada-example/teapot": [issue(1, "Choose the leaves", ["ready-for-agent"], null, [])],
+    },
+    /** Every call answered here, in order: `{ method, tool?, arguments? }`. */
+    calls: [],
+    /** GitHub tools that fail, as the gateway's error code each (`needs_sign_in`, `unavailable`, ...). */
+    failing: {},
+  };
+}
+
+function project(name, repo) {
+  return {
+    name,
+    repo,
+    folder: `/home/made-up/.aioe/projects/${name}`,
+    addedAt: "2026-12-30T09:00:00.000Z",
+    defaultBranch: "main",
+    settings: {},
+    baseBranch: "main",
+    checks: { quick: "npm run check", full: "npm run check" },
+    unpushed: [],
+    openChats: [],
+    problems: [],
+  };
+}
+
+function issue(number, title, labels, milestone, blockedBy, body = "", comments = []) {
+  return { number, title, labels, milestone, blockedBy, body, comments, state: "open" };
+}
+
+/** The `github` tools the app asks for, as the capability lists them. */
+const GITHUB_TOOLS = [
+  "get_me",
+  "search_repositories",
+  "list_issues",
+  "search_issues",
+  "issue_read",
+  "issue_write",
+  "ui_get",
+  "issue_dependency_read",
+].map((tool) => `github/${tool}`);
+
+const text = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
+const failed = (message) => ({ content: [{ type: "text", text: message }], isError: true });
+
+/** GitHub's MCP server's answer to one of its tools, over the store, in its shapes (list_issues gives no milestone). */
+function answerGithub(store, tool, args) {
+  if (tool === "get_me") return text({ login: store.login });
+  if (tool === "search_repositories") {
+    const user = /user:(\S+)/.exec(String(args.query))?.[1];
+    return text({ total_count: store.repos.length, items: store.repos.filter((repo) => repo.full_name.startsWith(`${user}/`)) });
+  }
+  const repo = `${args.owner}/${args.repo}`;
+  const issues = store.issues[repo];
+  if (tool === "search_issues") {
+    const [, name, milestone] = /repo:(\S+) .*milestone:"([^"]*)"/.exec(String(args.query)) ?? [];
+    const found = (store.issues[name] ?? []).filter((each) => each.milestone === milestone);
+    return text({ total_count: found.length, items: found.map((each) => restIssue(each)) });
+  }
+  if (!issues) return failed(`Not Found: ${repo}`);
+  if (tool === "list_issues") {
+    return text({ issues: issues.filter((each) => each.state === "open").map(({ number, title, body, labels, state }) => ({ number, title, body, state: state.toUpperCase(), labels })), pageInfo: { hasNextPage: false, endCursor: "" }, totalCount: issues.length });
+  }
+  if (tool === "ui_get") return text(store.milestones[repo] ?? []);
+  const found = issues.find((each) => each.number === Number(args.issue_number));
+  if (!found) return failed(`Not Found: issue #${args.issue_number} of ${repo}`);
+  if (tool === "issue_dependency_read") {
+    return text(found.blockedBy.map((number) => {
+      const blocker = issues.find((each) => each.number === number);
+      return { number, title: blocker?.title ?? "", state: blocker?.state ?? "open" };
+    }));
+  }
+  if (tool === "issue_read" && args.method === "get") return text(restIssue(found));
+  if (tool === "issue_read" && args.method === "get_comments") return text(found.comments);
+  if (tool === "issue_write" && args.method === "update") {
+    if (Array.isArray(args.labels)) found.labels = args.labels;
+    return text({ number: found.number, url: `https://github.com/${repo}/issues/${found.number}` });
+  }
+  return failed(`${tool} is not faked`);
+}
+
+function restIssue(each) {
+  return {
+    number: each.number,
+    title: each.title,
+    body: each.body,
+    state: each.state,
+    labels: each.labels.map((name) => ({ name })),
+    milestone: each.milestone === null ? null : { title: each.milestone },
+  };
+}
+
+/** The engine's answer to one of the app's `aioe/projects.*` calls, over the store: `{ result }` or `{ error }`. */
+function answerProjects(store, method, params) {
+  if (method === "aioe/projects.list") return { result: { projects: [...store.projects].sort((a, b) => a.name.localeCompare(b.name)) } };
+  if (method === "aioe/projects.add") {
+    const repo = String(params?.repo ?? "");
+    const name = repo.split("/")[1];
+    if (store.projects.some((each) => each.repo === repo || each.name === name)) {
+      return { error: { code: -32000, message: `${repo} is already a project`, data: { code: "invalid" } } };
+    }
+    const added = project(name, repo);
+    store.projects.push(added);
+    return { result: { project: added }, notify: "aioe/notifications/projects-changed" };
+  }
+  if (method === "aioe/projects.queue") return { result: { queue: { project: params?.project, tickets: [], changes: [], warnings: [] } } };
+  return { error: { code: -32000, message: `${method} is not faked`, data: { code: "unavailable" } } };
+}
+
+/**
+ * Starts Workshop in the fake host with the store (`madeUpStore()` by default), a viewport (`{ width, height }`), and
+ * the fake host's own options. Gives the fake host, the store, and `frame`, the app's frame.
+ */
+async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {}) {
+  const { startFakeHost } = await kit();
+  const host = await startFakeHost({ app: APP, record: true, ...options });
+  try {
+    if (viewport) await host.page.setViewportSize(viewport);
+    await host.page.exposeBinding("__workshopFake", async (_source, message) => {
+      store.calls.push(message.method === "aioe/connectors.call" ? { method: message.method, tool: message.params.tool, arguments: message.params.arguments } : { method: message.method, params: message.params });
+      if (message.method === "aioe/connectors.call") {
+        const code = store.failing[message.params.tool];
+        if (code) return { error: { code: -32000, message: `github/${message.params.tool} failed`, data: { code } } };
+        return { result: { result: answerGithub(store, message.params.tool, message.params.arguments ?? {}) } };
+      }
+      return answerProjects(store, message.method, message.params);
+    });
+    await host.page.evaluate((tools) => {
+      // The fake host's page hands each message from the app to `__aioeHostReceive` and posts back what it gives.
+      const receive = window.__aioeHostReceive;
+      window.__aioeHostReceive = async (message) => {
+        const method = typeof message?.method === "string" ? message.method : "";
+        const ours = method.startsWith("aioe/projects.") || (method === "aioe/connectors.call" && message.params?.connector === "github");
+        if (ours) {
+          const answer = await window.__workshopFake(message);
+          const reply = { jsonrpc: "2.0", id: message.id, ...(answer.error ? { error: answer.error } : { result: answer.result }) };
+          return answer.notify ? [reply, { jsonrpc: "2.0", method: answer.notify, params: {} }] : [reply];
+        }
+        const replies = await receive(message);
+        if (method !== "ui/initialize") return replies;
+        // The fake host's answer to ui/initialize, with what an engine at 0.10 with a GitHub connector gives.
+        return replies.map((reply) => {
+          const apps = reply?.result?.hostCapabilities?.experimental?.["aioe/apps"];
+          if (!apps) return reply;
+          const experimental = { "aioe/apps": { ...apps, projects: true, connectors: [...apps.connectors, ...tools] } };
+          return { ...reply, result: { ...reply.result, hostCapabilities: { ...reply.result.hostCapabilities, experimental } } };
+        });
+      };
+      const frame = document.getElementById("app");
+      frame.srcdoc = frame.srcdoc;
+    }, GITHUB_TOOLS);
+    // The Add button shows only with the projects ability, so only once the frame has started again.
+    await host.frame.locator("#add").waitFor({ timeout: 10_000 });
+    return { host, store, frame: host.frame };
+  } catch (error) {
+    await host.teardown();
+    throw error;
+  }
+}
+
+/** The calls to a GitHub tool the store answered. */
+const githubCalls = (store, tool) => store.calls.filter((call) => call.tool === tool);
+
+module.exports = { madeUpStore, startWorkshop, githubCalls, GITHUB_TOOLS };
