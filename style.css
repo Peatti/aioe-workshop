@@ -72,3 +72,26 @@ body.phone .tabs button[aria-current="true"] { border-color: var(--accent); colo
 body.phone .columns { scroll-snap-type: x mandatory; gap: 0; overscroll-behavior-x: contain; scrollbar-width: none; }
 body.phone .column { flex: 0 0 100%; scroll-snap-align: start; border-radius: 0; }
 body.phone .issue { inset: 0; width: auto; max-height: none; border-radius: 0; }
+
+/* The Queue's top: Run now, the clock, Runs, warnings and the live run. */
+.actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.queue-top { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.queue-top .schedule { font-size: 12px; }
+.clock, .live { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.clock input[type="time"] { font: inherit; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+.live { border-color: var(--accent); }
+.step { margin: 0; color: var(--quiet); }
+.warning { margin: 0; }
+.card .terms { display: block; font-size: 12px; color: var(--quiet); margin-top: 4px; }
+.card.agent { border-color: var(--accent); }
+.unseen { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; color: var(--accent); }
+.unseen button { font-size: 12px; padding: 2px 8px; }
+
+/* Runs. */
+.run-list, .run-tickets, .flaky, .slowest { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.run-list button.open, .run-tickets button.open { text-align: left; border: 0; padding: 0; background: none; }
+.run-list .quiet { display: block; }
+.why { white-space: pre-wrap; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0; }
+.facts dt { color: var(--quiet); }
+.facts dd { margin: 0; }
