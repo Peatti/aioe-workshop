@@ -196,7 +196,7 @@ test("Add lists the user's GitHub repositories and adds one as a project, then s
 
 test("without the projects ability, Workshop says so and calls nothing", options, async () => {
   const { startFakeHost } = await require("./kit.js").kit();
-  const host = await startFakeHost({ app: require("./kit.js").APP, record: true });
+  const host = await startFakeHost({ app: require("./kit.js").APP, record: true, projects: false });
   try {
     await host.frame.getByText("needs the projects ability").waitFor({ timeout: 10_000 });
     assert.ok(!host.record.messages.some((each) => String(each.message?.method).startsWith("aioe/projects.")));

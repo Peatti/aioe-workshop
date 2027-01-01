@@ -3,9 +3,9 @@
 // Decided list, the messages the app sends into the chat, and the drafts of a spec and of tickets the AI writes in it.
 // A classic script: the page loads it as `window.WorkshopGrill`, and the tests `require` it.
 //
-// The app keeps nothing of its own (A11): what was asked and decided is read again from the chat's events each time. An
-// answer the user gives in the chat comes as `card_answered`; one given with Accept is a message the app sends, which
-// says which card it answers, so it reads back from the chat's `user_message` too.
+// What was asked and decided is read again from the chat's events each time, never kept (the drafts are kept in the
+// brain: keep.js). An answer the user gives in the chat comes as `card_answered`; one given with Accept is a message the
+// app sends, which says which card it answers, so it reads back from the chat's `user_message` too.
 (function (root, make) {
   if (typeof module === "object" && module.exports) module.exports = make();
   else root.WorkshopGrill = make();
@@ -140,9 +140,11 @@
     return `Cut ${spec ? `the spec, #${spec.number},` : "what we decided"} into tickets, as a draft for me to edit in Workshop: reply with one \`\`\`tickets block holding a JSON array, in the order you suggest they are queued, each \`{ "title", "body", "blockedBy" }\`, \`blockedBy\` listing the tickets it waits on by their place in the array, from 1, or an issue already on GitHub as "#12". Cut tickets that each leave the checks green where they can. Publish nothing.`;
   }
 
-  /** What Workshop tells the chat once it has published, with no turn started (`ui/update-model-context`). */
+  /** What Workshop tells the chat once it has published (`spec`, `tickets`) or updated the spec (`spec-updated`), with no turn started (`ui/update-model-context`). */
   function publishedContext(kind, numbers) {
-    return kind === "spec" ? `The user OK'd the spec draft, and Workshop published it as #${numbers[0]}.` : `The user OK'd the tickets, and Workshop published them as ${numbers.map((n) => `#${n}`).join(", ")}, queued in that order.`;
+    if (kind === "spec") return `The user OK'd the spec draft, and Workshop published it as #${numbers[0]}.`;
+    if (kind === "spec-updated") return `The user edited the spec and OK'd it, and Workshop updated #${numbers[0]} with it.`;
+    return `The user OK'd the tickets, and Workshop published them as ${numbers.map((n) => `#${n}`).join(", ")}, queued in that order.`;
   }
 
   // ---- Drafts.
