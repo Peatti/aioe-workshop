@@ -245,6 +245,17 @@
     return groups;
   }
 
+  /**
+   * The live run's last step's line (`{ runId, text, current }`, `current` the ticket the run was on then), if it is
+   * still true of the runs read since: its run still live, on the same ticket. Else `null`, so a run read again after a
+   * reconnect never has a line from before under it.
+   */
+  function stepStill(step, runs) {
+    if (!step) return null;
+    const run = (Array.isArray(runs) ? runs : []).find((each) => each?.runId === step.runId);
+    return run && isLive(run) && (run.current ?? null) === step.current ? step : null;
+  }
+
   /** A step of a run's progress (`aioe/notifications/run-progress`'s `step`), in words. */
   function stepText(step) {
     const issues = (list) => (Array.isArray(list) ? list.map((n) => `#${n}`).join(", ") : "");
@@ -426,6 +437,7 @@
     checkTimeText,
     ticketsByOutcome,
     stepText,
+    stepStill,
     toolValue,
     toolError,
     readIssue,
