@@ -6,7 +6,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { skip, kit } = require("./kit.js");
-const { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, project } = require("./fake-workshop.js");
+const { readIdeaNote } = require("../keep.js");
+const { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, project, note } = require("./fake-workshop.js");
 
 const WIDE = { width: 1400, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -159,6 +160,10 @@ test("with no chat beside it, Start grilling starts a project chat of Workshop's
     // The chat it started is beside Workshop: its first card comes here.
     await host.sendChatEvent(choice("c1", storage));
     await current(frame).getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
+    // Its note keeps the project and the idea it started with; the idea typed for the project is emptied.
+    const started = host.record.started[0].chat;
+    await poll(() => note(host, `workshop/grilling/${started}`) ?? "").toMatch(/"idea": "Keep the boil times",\n  "project": \{\n    "name": "kettle",\n    "repo": "ada-example\/kettle"/);
+    await poll(() => readIdeaNote(note(host, "workshop/ideas/kettle") ?? "")).toBe("");
   } finally {
     await finish(host);
   }
@@ -202,7 +207,11 @@ test("Write spec makes a draft to edit, and only the user's OK publishes it", op
     assert.deepEqual(githubCalls(store, "issue_write"), []);
 
     await draft.getByRole("button", { name: "OK, publish the spec" }).click();
-    await draft.waitFor({ state: "detached" });
+    // Where the draft was: published, linked, with Cut tickets next, and no second OK.
+    await draft.getByText("Published as #7 in ada-example/kettle.").waitFor();
+    assert.equal(await draft.getByRole("link", { name: "#7" }).getAttribute("href"), "https://github.com/ada-example/kettle/issues/7");
+    await draft.getByRole("button", { name: "Cut tickets" }).waitFor();
+    assert.equal(await draft.getByRole("button", { name: "Published" }).isDisabled(), true);
     const writes = githubCalls(store, "issue_write");
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].arguments, { method: "create", owner: "ada-example", repo: "kettle", title: "Keeping boil times", body: "The kettle keeps its last boil times in a file." });
@@ -246,7 +255,9 @@ test("Cut tickets makes a draft of titles, blocked-by links and queue order; the
     assert.deepEqual(projectCalls(store, "changeQueue"), []);
 
     await draft.getByRole("button", { name: "OK, publish and queue" }).click();
-    await draft.waitFor({ state: "detached" });
+    await draft.getByText("Published as #7, #8, #9, and queued in that order.").waitFor();
+    assert.deepEqual(await draft.locator(".published-list li").allInnerTexts(), ["#7 Keep boil times in a file queued", "#8 Show the last boil time queued", "#9 Warn when a boil is slow queued"]);
+    assert.equal(await draft.getByRole("button", { name: "Published" }).isDisabled(), true);
     const made = githubCalls(store, "issue_write").map((call) => call.arguments);
     assert.deepEqual(made.map((each) => [each.method, each.title, each.labels]), [
       ["create", "Keep boil times in a file", ["ready-for-agent"]],
@@ -262,6 +273,7 @@ test("Cut tickets makes a draft of titles, blocked-by links and queue order; the
     await frame.getByText("Published #7, #8, #9 and queued them in that order.").waitFor();
 
     // On the Issues page they are in the Queue, in order.
+    await draft.getByRole("button", { name: "Close" }).click();
     await frame.getByRole("button", { name: "Issues" }).click();
     await poll(() => frame.locator('.column[data-column="queue"] .card').evaluateAll((cards) => cards.map((card) => Number(card.dataset.number)))).toEqual([7, 8, 9]);
   } finally {
@@ -278,7 +290,8 @@ test("a draft the user never OKs publishes nothing, and Cut tickets names the sp
     await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "OK, publish the spec" }).click();
     await frame.getByText("Published the spec as #7 in ada-example/kettle.").waitFor();
 
-    await frame.getByRole("button", { name: "Cut tickets" }).click();
+    // Cut tickets is the next step, where the draft was.
+    await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "Cut tickets" }).click();
     await poll(() => posts(host).length).toBe(2);
     assert.match(posts(host)[1], /the spec, #7,/);
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });
@@ -294,7 +307,7 @@ test("a draft the user never OKs publishes nothing, and Cut tickets names the sp
     // Opened again and OK'd, each is a sub-issue of the spec.
     await frame.getByRole("button", { name: "The tickets draft" }).click();
     await draft.getByRole("button", { name: "OK, publish and queue" }).click();
-    await draft.waitFor({ state: "detached" });
+    await draft.getByText("Published as #8, #9, #10, and queued in that order.").waitFor();
     assert.deepEqual(githubCalls(store, "issue_write").slice(1).map((call) => call.arguments.parent_issue_number), [7, 7, 7]);
   } finally {
     await finish(host);

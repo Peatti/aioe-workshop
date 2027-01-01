@@ -50,6 +50,10 @@ function madeUpStore() {
     calls: [],
     /** GitHub tools that fail, as the gateway's error code each (`needs_sign_in`, `unavailable`, ...). */
     failing: {},
+    /** How many more issues GitHub makes before `issue_write`'s create fails `unavailable`; `null` for no end. */
+    createsLeft: null,
+    /** Whether the engine granted Workshop its brain branch: when not, every `aioe/brain.*` call is `outside_scope`. */
+    brainGranted: true,
   };
 }
 
@@ -133,6 +137,8 @@ function answerGithub(store, tool, args) {
   if (tool === "issue_read" && args.method === "get_comments") return text(found.comments);
   if (tool === "issue_write" && args.method === "update") {
     if (Array.isArray(args.labels)) found.labels = args.labels;
+    if (typeof args.title === "string") found.title = args.title;
+    if (typeof args.body === "string") found.body = args.body;
     return text({ number: found.number, url: `https://github.com/${repo}/issues/${found.number}` });
   }
   return failed(`${tool} is not faked`);
@@ -325,9 +331,18 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
     if (viewport) await host.page.setViewportSize(viewport);
     await host.page.exposeBinding("__workshopFake", async (_source, message) => {
       store.calls.push(message.method === "aioe/connectors.call" ? { method: message.method, tool: message.params.tool, arguments: message.params.arguments } : { method: message.method, params: message.params });
+      if (message.method.startsWith("aioe/brain.")) {
+        // As an engine answers a call outside the app's branches: Workshop updated, its new branch not granted yet (E2.3).
+        if (store.brainGranted) return { pass: true };
+        return { error: { code: -32000, message: `${message.params?.path ?? ""} is outside the app's branches`, data: { code: "outside_scope" } } };
+      }
       if (message.method === "aioe/connectors.call") {
         const code = store.failing[message.params.tool];
         if (code) return { error: { code: -32000, message: `github/${message.params.tool} failed`, data: { code } } };
+        if (message.params.tool === "issue_write" && message.params.arguments?.method === "create" && store.createsLeft !== null) {
+          if (store.createsLeft <= 0) return { error: { code: -32000, message: "github/issue_write failed", data: { code: "unavailable" } } };
+          store.createsLeft -= 1;
+        }
         return { result: { result: answerGithub(store, message.params.tool, message.params.arguments ?? {}) } };
       }
       return answerProjects(store, message.method, message.params);
@@ -337,9 +352,10 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
       const receive = window.__aioeHostReceive;
       window.__aioeHostReceive = async (message) => {
         const method = typeof message?.method === "string" ? message.method : "";
-        const ours = method.startsWith("aioe/projects.") || (method === "aioe/connectors.call" && message.params?.connector === "github");
+        const ours = method.startsWith("aioe/projects.") || method.startsWith("aioe/brain.") || (method === "aioe/connectors.call" && message.params?.connector === "github");
         if (ours) {
           const answer = await window.__workshopFake(message);
+          if (answer.pass) return receive(message);
           const reply = { jsonrpc: "2.0", id: message.id, ...(answer.error ? { error: answer.error } : { result: answer.result }) };
           return answer.notify ? [reply, { jsonrpc: "2.0", ...answer.notify }] : [reply];
         }
@@ -365,6 +381,28 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
   }
 }
 
+/**
+ * Closes Workshop and opens it again in the same fake host, as a reload does: the page's memory is gone, and the fake
+ * host's brain, chat and record stay. Gives once it has started again, with the board read, and told which of its
+ * chats is beside it (`chat`, or none), as a shell tells a page after its `initialized` (S13): the fake host tells
+ * only the first.
+ */
+async function reload(host, chat = null) {
+  await host.frame.locator("body").evaluate((body) => (body.dataset.before = "reload"));
+  await host.page.evaluate(() => {
+    const frame = document.getElementById("app");
+    frame.srcdoc = frame.srcdoc;
+  });
+  await host.frame.locator("body:not([data-before]) .card").first().waitFor({ timeout: 10_000 });
+  await tellApp(host, "aioe/notifications/chat-shown", { chat });
+}
+
+/** A note the fake brain holds, by its path (`workshop/grilling/chat-1`), or `null` for none. */
+function note(host, path) {
+  const file = require("node:path").join(host.notes, `${path}.md`);
+  return require("node:fs").existsSync(file) ? require("node:fs").readFileSync(file, "utf8") : null;
+}
+
 /** The calls to a GitHub tool the store answered. */
 const githubCalls = (store, tool) => store.calls.filter((call) => call.tool === tool);
 
@@ -383,4 +421,4 @@ async function finish(host) {
 /** The calls to one of the engine's `aioe/projects.*` methods the store answered, their params each. */
 const projectCalls = (store, method) => store.calls.filter((call) => call.method === `aioe/projects.${method}`).map((call) => call.params);
 
-module.exports = { madeUpStore, project, startWorkshop, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
+module.exports = { madeUpStore, project, startWorkshop, reload, note, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
