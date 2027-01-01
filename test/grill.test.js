@@ -84,7 +84,7 @@ test("a reopened decision comes back with its answer ticked, or in the user's ow
 test("the spec's and the tickets' drafts are read from the AI's latest fenced block, after the ask", () => {
   const events = [
     { kind: "agent_message", text: "Old:\n```spec\n# Old spec\nOld text\n```" },
-    { kind: "user_message", text: G.SPEC_REQUEST, fromApp: "workshop" },
+    { kind: "user_message", text: G.specRequest(), fromApp: "workshop" },
     { kind: "agent_message", text: "Here it is.\n\n```spec\n# Boil times\n\nThe kettle keeps its boil times.\n\n## Decisions\n- In a file\n```\nEdit away." },
   ];
   assert.deepEqual(G.draftOf(events, "spec", 1), { at: 2, spec: { title: "Boil times", body: "The kettle keeps its boil times.\n\n## Decisions\n- In a file" } });
@@ -142,6 +142,34 @@ test("To tickets names the spec once published, and asks for cuts that leave the
   const start = G.startMessage("ada-example/kettle", " Boil times \n");
   assert.match(start, /^Grill me about this, for ada-example\/kettle, in rounds: ask every question you can without guessing at an answer still to come, each as its own Choice card, all in this turn, then wait for the round's answers\./);
   assert.match(start, /\n\nBoil times$/);
+});
+
+test("Write spec and To tickets name their skill, with Workshop's rules on top: a draft in a block, and publish nothing", () => {
+  assert.deepEqual(G.SKILLS, { spec: "to-spec", tickets: "to-tickets" });
+  const spec = G.specRequest();
+  const withSpec = G.ticketsRequest({ number: 12, title: "Boil times" });
+  const withoutSpec = G.ticketsRequest(null);
+  for (const [message, skill, block] of [[spec, "to-spec", "spec"], [withSpec, "to-tickets", "tickets"], [withoutSpec, "to-tickets", "tickets"]]) {
+    assert.match(message, new RegExp(`with the ${skill} skill`));
+    assert.match(message, /Workshop's rules come first, whatever the skill says/);
+    assert.match(message, /Publish nothing.*whatever the skill says about publishing or labels/);
+    assert.match(message, new RegExp(`one \`\`\`${block} block`));
+    // The skill's questions as Choice cards, before the draft; the draft read through; nothing else in the chat.
+    assert.match(message, /the skill's questions too .*each as its own Choice card.*then wait for my answers\. Then write the draft/);
+    assert.match(message, /Read your draft through before you send it/);
+    assert.match(message, new RegExp(`Put nothing in the chat but the \`\`\`${block} block and one short line`));
+  }
+  assert.match(spec, /the test seams/);
+  assert.match(withoutSpec, /the tickets' size/);
+  assert.match(withSpec, /^Cut the spec, #12, into tickets, with the to-tickets skill,/);
+  assert.match(withoutSpec, /^Cut what we decided into tickets, with the to-tickets skill,/);
+
+  // Without the skill, in Workshop's own words: the same rules, no skill named.
+  for (const message of [G.specRequest(null), G.ticketsRequest(null, null), G.ticketsRequest({ number: 12 }, null)]) {
+    assert.doesNotMatch(message, /skill/);
+    assert.match(message, /Publish nothing/);
+    assert.match(message, /Choice card/);
+  }
 });
 
 test("a round's answers go in one message, which reads back as each card's answer; one answer alone as before", () => {

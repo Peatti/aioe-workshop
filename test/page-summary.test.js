@@ -112,7 +112,8 @@ test("a change asked for on the card goes into the chat, and the new summary upd
     await card(frame).getByRole("textbox", { name: "Ask for a change" }).fill("Keep twenty boil times, not ten.");
     await send.click();
     await poll(() => posts(host)).toEqual(["Keep twenty boil times, not ten."]);
-    assert.equal(await card(frame).getByRole("textbox", { name: "Ask for a change" }).inputValue(), "");
+    // Emptied once the message is sent, which the host answers just after recording it.
+    await poll(() => card(frame).getByRole("textbox", { name: "Ask for a change" }).inputValue()).toBe("");
 
     // While the AI answers, the card stays, saying so; its new block replaces the rows.
     await host.sendChatEvent(echo(posts(host)[0]));

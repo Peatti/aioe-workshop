@@ -328,7 +328,8 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
   const { startFakeHost } = await kit();
   // Not granted `projects` by the fake host itself, which since apps test kit 0.15 grants it as the manifest asks but
   // answers none of its methods: the first load, before the fake engine below is in place, would call them unanswered.
-  const host = await startFakeHost({ app: APP, record: true, projects: false, ...options });
+  // Its chats are given the skills Write spec and To tickets run (apps spec 0.13), unless a test says otherwise.
+  const host = await startFakeHost({ app: APP, record: true, projects: false, skills: ["to-spec", "to-tickets"], ...options });
   try {
     if (viewport) await host.page.setViewportSize(viewport);
     await host.page.exposeBinding("__workshopFake", async (_source, message) => {

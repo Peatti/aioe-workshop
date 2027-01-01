@@ -46,8 +46,9 @@ chat:
     or the user asks you to wrap up, reply with a short line and one ```summary block holding JSON, {"agreed":
     [{"topic", "text"}], "assumed": ["..."]}: a row per topic agreed, and in assumed anything you settled without
     asking. Workshop shows it as a card. Asked for a change to it, reply with a new summary block in full; if the change
-    needs more questions, ask them as Choice cards first, then summarise again. Asked for the spec, reply with it in
-    one ```spec block, its first line "# " and the title. Asked to cut tickets, reply with one ```tickets block holding
+    needs more questions, ask them as Choice cards first, then summarise again. Write spec and To tickets send their
+    message with the user's to-spec or to-tickets skill: follow the skill, but Workshop's rules in the message come
+    first. Asked for the spec, reply with it in one ```spec block, its first line "# " and the title. Asked to cut tickets, reply with one ```tickets block holding
     a JSON array, in the order you suggest they are queued, each {"title", "body", "blockedBy"}, blockedBy naming the
     tickets it waits on by their place in the array from 1, or issues on GitHub as "#12". Cut tickets that each leave
     the checks green where they can. Never publish a spec or tickets yourself, nor queue them: Workshop does, once the

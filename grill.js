@@ -196,13 +196,35 @@
     return `Grill me about this, for ${repo}, in rounds: ask every question you can without guessing at an answer still to come, each as its own Choice card, all in this turn, then wait for the round's answers. Questions that depend on them come in the next round.\n\n${idea.trim()}`;
   }
 
-  /** Write spec's message. */
-  const SPEC_REQUEST =
-    "Write the spec from what we decided, as a draft for me to edit in Workshop: reply with it in one ```spec block, its first line `# ` and its title, then its text. Publish nothing.";
+  /**
+   * The skills Write spec and To tickets send their messages with (apps spec 0.13, `_meta["aioe/skill"]`): the user's
+   * own, which have `disable-model-invocation`, so the AI doesn't start them itself.
+   */
+  const SKILLS = { spec: "to-spec", tickets: "to-tickets" };
 
-  /** Cut tickets' message, naming the spec when it is published. */
-  function ticketsRequest(spec) {
-    return `Cut ${spec ? `the spec, #${spec.number},` : "what we decided"} into tickets, as a draft for me to edit in Workshop: reply with one \`\`\`tickets block holding a JSON array, in the order you suggest they are queued, each \`{ "title", "body", "blockedBy" }\`, \`blockedBy\` listing the tickets it waits on by their place in the array, from 1, or an issue already on GitHub as "#12". Cut tickets that each leave the checks green where they can. Publish nothing.`;
+  /**
+   * Workshop's rules for a draft, which come before whatever the skill says: a draft in one block and nothing
+   * published, the skill's questions as Choice cards first, the draft read through, and nothing else in the chat.
+   */
+  function draftRules(kind, skill, asks) {
+    const block = `\`\`\`${kind}`;
+    return [
+      skill ? "Workshop's rules come first, whatever the skill says:" : "Workshop's rules:",
+      `- Publish nothing: make no issue, set no label, post no comment${skill ? ", whatever the skill says about publishing or labels" : ""}. Workshop publishes the draft once I've edited it and OK'd it.`,
+      `- Ask me anything you need to first${skill ? `, the skill's questions too (${asks})` : ` (${asks})`}, each as its own Choice card, all in one turn, then wait for my answers. Then write the draft: don't sum up again.`,
+      "- Read your draft through before you send it, and fix anything broken or left out, so there's nothing left for me to fix.",
+      `- Put nothing in the chat but the ${block} block and one short line: I read and edit the draft in Workshop.`,
+    ].join("\n");
+  }
+
+  /** Write spec's message: with the `to-spec` skill, or, for `null`, in Workshop's own words. */
+  function specRequest(skill = SKILLS.spec) {
+    return `Write the spec from what we decided, ${skill ? `with the ${skill} skill, ` : ""}as a draft for me to edit in Workshop: reply with it in one \`\`\`spec block, its first line \`# \` and its title, then its text.\n\n${draftRules("spec", skill, "the test seams, say")}`;
+  }
+
+  /** Cut tickets' message, naming the spec when it is published: with the `to-tickets` skill, or, for `null`, in Workshop's own words. */
+  function ticketsRequest(spec, skill = SKILLS.tickets) {
+    return `Cut ${spec ? `the spec, #${spec.number},` : "what we decided"} into tickets, ${skill ? `with the ${skill} skill, ` : ""}as a draft for me to edit in Workshop: reply with one \`\`\`tickets block holding a JSON array, in the order you suggest they are queued, each \`{ "title", "body", "blockedBy" }\`, \`blockedBy\` listing the tickets it waits on by their place in the array, from 1, or an issue already on GitHub as "#12". Cut tickets that each leave the checks green where they can.\n\n${draftRules("tickets", skill, "the tickets' size, say")}`;
   }
 
   /** What Workshop tells the chat once it has published (`spec`, `tickets`) or updated the spec (`spec-updated`), with no turn started (`ui/update-model-context`). */
@@ -447,7 +469,8 @@
     startingChoice,
     chosenAnswer,
     startMessage,
-    SPEC_REQUEST,
+    SKILLS,
+    specRequest,
     ticketsRequest,
     publishedContext,
     WRAP_UP_REQUEST,
