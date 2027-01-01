@@ -52,6 +52,8 @@ function madeUpStore() {
     failing: {},
     /** How many more issues GitHub makes before `issue_write`'s create fails `unavailable`; `null` for no end. */
     createsLeft: null,
+    /** How many more of Workshop's messages into its chat (`ui/message`) are refused `busy`, as while a turn runs. */
+    postsBusy: 0,
     /** Whether the engine granted Workshop its brain branch: when not, every `aioe/brain.*` call is `outside_scope`. */
     brainGranted: true,
   };
@@ -331,6 +333,11 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
     if (viewport) await host.page.setViewportSize(viewport);
     await host.page.exposeBinding("__workshopFake", async (_source, message) => {
       store.calls.push(message.method === "aioe/connectors.call" ? { method: message.method, tool: message.params.tool, arguments: message.params.arguments } : { method: message.method, params: message.params });
+      if (message.method === "ui/message") {
+        if (store.postsBusy <= 0) return { pass: true };
+        store.postsBusy -= 1;
+        return { error: { code: -32603, message: "a turn is running", data: { code: "busy" } } };
+      }
       if (message.method.startsWith("aioe/brain.")) {
         // As an engine answers a call outside the app's branches: Workshop updated, its new branch not granted yet (E2.3).
         if (store.brainGranted) return { pass: true };
@@ -352,7 +359,7 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
       const receive = window.__aioeHostReceive;
       window.__aioeHostReceive = async (message) => {
         const method = typeof message?.method === "string" ? message.method : "";
-        const ours = method.startsWith("aioe/projects.") || method.startsWith("aioe/brain.") || (method === "aioe/connectors.call" && message.params?.connector === "github");
+        const ours = method.startsWith("aioe/projects.") || method.startsWith("aioe/brain.") || method === "ui/message" || (method === "aioe/connectors.call" && message.params?.connector === "github");
         if (ours) {
           const answer = await window.__workshopFake(message);
           if (answer.pass) return receive(message);

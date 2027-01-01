@@ -15,9 +15,11 @@
 //
 // Grilling (ADR-0025): a grilling chat is a project chat of the app's own, started from the Grilling page with
 // `ui/message` naming the project (`_meta["aioe/project"]`, S31), its Choice cards coming to the app as chat events
-// (`cards`). The page shows the open question as a large card, the AI's pick ticked already, room for the user's own
-// answer, Accept (sent into the chat) and Discuss (the chat brought beside Workshop), with the Decided list beside it,
-// on a phone a sheet, where tapping a decision reopens it. Write spec, then Cut tickets, ask the AI for a draft, which
+// (`cards`). The AI asks in rounds: every question it can ask now, in one turn, while the page says it is preparing
+// them; the round's cards come up once the turn ends. The page shows one at a time as a large card, "2 of 7", the AI's
+// pick ticked already, room for the user's own answer, Accept, which moves straight to the next and sends nothing yet,
+// and Discuss (the chat brought beside Workshop); after the last, the round's answers go into the chat in one message.
+// The Decided list is beside it, on a phone a sheet, where tapping a decision reopens it, and its new answer goes at once. Write spec, then Cut tickets, ask the AI for a draft, which
 // opens here to edit; only the user's OK publishes it to GitHub through the connector and queues the tickets in order.
 // Once published, the draft shows it, linked, and OK'ing it again updates those issues, making only tickets added since.
 //
@@ -106,7 +108,9 @@ const escape = (text) =>
 
 /**
  * The Grilling page's state for one chat: the idea typed to start one; the answers sent from here (card id to
- * `{ answer, at }`); the decision reopened; the current card's choice (`{ cardId, picked, own }`); whether the Decided
+ * `{ answer, at }`); the round's answers given and not sent yet (`held`, the same), and the round's card up
+ * (`roundCard`, its id, or `null` for the first not answered); whether the round, answered while the AI was still
+ * writing, goes once its turn ends (`sendAfterTurn`); the decision reopened; the current card's choice (`{ cardId, picked, own }`); whether the Decided
  * sheet is open (a phone); where in the chat Write spec and Cut tickets were asked (`null` when not waiting); the
  * draft open to edit, and those closed with the user's edits (`kept`, by kind); the spec published (`{ number, repo,
  * title, body, from }`, `from` the AI's draft it came from); the AI's new draft, after a publish, waiting for the user
@@ -114,7 +118,7 @@ const escape = (text) =>
  * with; and whether a message or a publish is on its way.
  */
 function freshGrill(idea = "") {
-  return { idea, sent: {}, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, draft: null, kept: {}, spec: null, ask: null, project: null, startedWith: "", posting: false };
+  return { idea, sent: {}, held: {}, roundCard: null, sendAfterTurn: false, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, draft: null, kept: {}, spec: null, ask: null, project: null, startedWith: "", posting: false };
 }
 state.grill = freshGrill();
 
@@ -900,7 +904,7 @@ function grillRecord(grill) {
     const draft = grill.draft?.kind === kind ? grill.draft : grill.kept[kind];
     if (draft) drafts[kind] = keptDraft(draft);
   }
-  return K.recordOf({ idea: grill.startedWith, project: grill.project, spec: grill.spec, drafts });
+  return K.recordOf({ idea: grill.startedWith, project: grill.project, spec: grill.spec, drafts, round: grill.held });
 }
 
 /**
@@ -961,14 +965,17 @@ async function loadIdea(name) {
   refresh();
 }
 
-/** The page's state for a chat from its note: the drafts as left, closed, the spec published, the project and idea. */
+/**
+ * The page's state for a chat from its note: the drafts as left, closed, the spec published, the project and idea, and
+ * the round's answers not sent yet.
+ */
 function restoreGrilling(content) {
   const { record, unreadable } = K.readGrillingNote(content);
   if (unreadable) state.said = "Workshop couldn't read its note for this chat, so its drafts start afresh.";
   const kept = {};
   if (record.drafts.spec) kept.spec = { kind: "spec", ...record.drafts.spec, busy: false, error: null };
   if (record.drafts.tickets) kept.tickets = { kind: "tickets", ...record.drafts.tickets, typed: {}, busy: false, error: null };
-  state.grill = { ...state.grill, kept, spec: record.spec, project: record.project, startedWith: record.idea };
+  state.grill = { ...state.grill, kept, spec: record.spec, project: record.project, startedWith: record.idea, held: record.round };
 }
 
 // ---- Grilling, through Workshop's own chat beside it.
@@ -1024,12 +1031,13 @@ function cardOpened(card) {
   if (typeof card !== "string") return;
   state.view = "grill";
   const grilling = readGrilling();
-  if (grilling.answers[card] && !grilling.open.includes(card)) state.grill = { ...state.grill, reopened: card };
+  if (grilling.round.includes(card)) state.grill = { ...state.grill, roundCard: card, reopened: null };
+  else if (grilling.answers[card] && !grilling.open.includes(card)) state.grill = { ...state.grill, reopened: card };
   render();
 }
 
-/** What the chat has asked and decided so far, with the answers sent from here. */
-const readGrilling = () => G.readGrilling(state.chat.events, state.grill.sent);
+/** What the chat has asked and decided so far, with the answers sent from here and the round's not sent yet. */
+const readGrilling = () => G.readGrilling(state.chat.events, state.grill.sent, state.grill.held);
 
 /** After the chat's events change: a draft asked for opens to edit once the AI has written it. */
 function afterEvents() {
@@ -1043,19 +1051,40 @@ function afterEvents() {
     if (published(kind) && !draft.error) askAbout(kind, draft.at);
     else if (!state.grill.draft || state.grill.draft.kind === kind) openDraft(kind, draft);
   }
+  // A round answered while the AI was still writing goes once its turn ends, if nothing it added joined the round;
+  // only then, so a send that failed waits for the user's press.
+  if (state.grill.sendAfterTurn) {
+    const grilling = readGrilling();
+    if (!grilling.preparing) {
+      state.grill = { ...state.grill, sendAfterTurn: false };
+      if (roundReady(grilling)) return void sendRound();
+    }
+  }
   refresh();
 }
 
-/** The question up now: the decision reopened, or else the oldest one still open; `null` for none. */
+/** A card the chat has shown, by its id, or `null`. */
+const cardOf = (grilling, id) => grilling.cards.find((card) => card.id === id) ?? null;
+
+/**
+ * The question up now: the decision reopened; else the round's card the user is on, or its first not answered yet;
+ * else, with no round, the oldest card still open. `null` for none, or when the round is answered and waits to go.
+ */
 function currentCard(grilling) {
-  const id = state.grill.reopened ?? grilling.open[0] ?? null;
-  return grilling.cards.find((card) => card.id === id) ?? null;
+  const find = (id) => cardOf(grilling, id);
+  const { reopened, roundCard } = state.grill;
+  if (reopened !== null && !grilling.round.includes(reopened)) return find(reopened);
+  if (roundCard !== null && grilling.round.includes(roundCard)) return find(roundCard);
+  const next = grilling.round.find((id) => !grilling.held[id]);
+  if (next !== undefined) return find(next);
+  if (grilling.round.length > 0) return null;
+  return find(grilling.open[0] ?? null);
 }
 
-/** The current card's choice: the AI's pick ticked already, or a reopened decision's answer. */
+/** The current card's choice: the AI's pick ticked already, or the answer given to it in the round, or a reopened decision's. */
 function choiceFor(card, grilling) {
   if (state.grill.choice?.cardId !== card.id) {
-    const previous = state.grill.reopened === card.id ? grilling.answers[card.id]?.answer : undefined;
+    const previous = grilling.held[card.id]?.answer ?? (state.grill.reopened === card.id ? grilling.answers[card.id]?.answer : undefined);
     state.grill = { ...state.grill, choice: { cardId: card.id, ...G.startingChoice(card, previous) } };
   }
   return state.grill.choice;
@@ -1100,7 +1129,11 @@ async function startGrilling() {
   }
 }
 
-/** Accept: the choice, or the user's own answer, sent into the chat as the answer to the card. */
+/**
+ * Accept: the choice, or the user's own answer, as the answer to the card. In a round, it is held and the next card not
+ * answered comes up, with nothing sent; after the last, the round's answers go together. A reopened decision's new
+ * answer goes at once.
+ */
 async function acceptCard() {
   const grilling = readGrilling();
   const card = currentCard(grilling);
@@ -1111,12 +1144,65 @@ async function acceptCard() {
     state.said = "Pick an option, or write your own answer, first.";
     return render();
   }
+  if (grilling.round.includes(card.id)) {
+    const held = { ...state.grill.held, [card.id]: { answer, at: state.chat.events.length } };
+    const from = grilling.round.indexOf(card.id);
+    const next = [...grilling.round.slice(from + 1), ...grilling.round.slice(0, from)].find((id) => !grilling.held[id]) ?? null;
+    state.grill = { ...state.grill, held, roundCard: next, choice: null, reopened: null };
+    state.said = "";
+    if (next !== null) return render();
+    return void sendRound();
+  }
   const at = state.chat.events.length;
   const chat = state.chat.id;
   if (!(await post(G.answerMessage(card, answer), "send the answer")) || state.chat.id !== chat) return;
   state.grill = { ...state.grill, sent: { ...state.grill.sent, [card.id]: { answer, at } }, reopened: state.grill.reopened === card.id ? null : state.grill.reopened, choice: null };
   notify("notifications/message", { level: "info", data: { decided: card.id, question: G.questionOf(card.fields), answer } });
   state.said = `Decided: ${answer}.`;
+  render();
+}
+
+/** Whether every card of the round is answered here. */
+const roundAnswered = (grilling) => grilling.round.length > 0 && grilling.round.every((id) => grilling.held[id]);
+
+/** Whether the round is answered and can go: not while the AI is still writing or a message is on its way. */
+const roundReady = (grilling) => roundAnswered(grilling) && !grilling.preparing && !state.grill.posting;
+
+/**
+ * The round's answers, all given, into the chat together in one message, which reads back as each card's answer.
+ * Not while the AI is still writing: the questions it adds join the round first, and the answers go once it ends.
+ */
+async function sendRound() {
+  const grilling = readGrilling();
+  state.grill = { ...state.grill, sendAfterTurn: false };
+  if (!roundReady(grilling)) {
+    if (grilling.preparing && roundAnswered(grilling)) {
+      state.grill = { ...state.grill, sendAfterTurn: true };
+      state.said = "All answered. The AI is still writing, and any questions it adds join this round: the answers go once it has finished.";
+    }
+    return render();
+  }
+  const entries = grilling.round.map((id) => ({ card: cardOf(grilling, id), answer: grilling.held[id].answer }));
+  const at = state.chat.events.length;
+  const chat = state.chat.id;
+  if (!(await post(G.roundMessage(entries), entries.length === 1 ? "send the answer" : "send the round's answers")) || state.chat.id !== chat) return;
+  const sent = { ...state.grill.sent };
+  for (const { card, answer } of entries) {
+    sent[card.id] = { answer, at };
+    notify("notifications/message", { level: "info", data: { decided: card.id, question: G.questionOf(card.fields), answer } });
+  }
+  // Sent, nothing of the round is held: answers held for cards since answered in the chat go too.
+  state.grill = { ...state.grill, sent, held: {}, roundCard: null, choice: null };
+  state.said = entries.length === 1 ? `Decided: ${entries[0].answer}.` : `Sent the round's ${entries.length} answers. The next questions come here once the AI has them.`;
+  render();
+}
+
+/** One of the round's cards up, to change its answer: by its id, or, for `null`, the one before the card up now (Back). */
+function goInRound(id) {
+  const grilling = readGrilling();
+  const to = id ?? grilling.round[grilling.round.indexOf(currentCard(grilling)?.id) - 1];
+  if (to === undefined || !grilling.round.includes(to)) return;
+  state.grill = { ...state.grill, roundCard: to, choice: null, reopened: null };
   render();
 }
 
@@ -1737,6 +1823,10 @@ function grillPage() {
   const card = currentCard(grilling);
   const decided = grilling.decided;
   const list = decidedList(decided, card);
+  // Questions the AI is writing now, or, with none up, a turn it may ask some in: not while it writes a draft.
+  const preparing = grilling.preparing && state.grill.asked.spec === null && state.grill.asked.tickets === null && (grilling.waiting.length > 0 || !card)
+    ? `<p class="preparing" role="status">Preparing the questions${grilling.waiting.length > 0 ? `: ${grilling.waiting.length} so far` : ""}…</p>`
+    : "";
   const steps = `<div class="actions steps">
       <button type="button" id="write-spec"${state.grill.posting ? " disabled" : ""}>${state.grill.asked.spec !== null ? "Writing the spec…" : "Write spec"}</button>
       <button type="button" id="cut-tickets"${state.grill.posting ? " disabled" : ""}>${state.grill.asked.tickets !== null ? "Cutting tickets…" : "Cut tickets"}</button>
@@ -1746,7 +1836,7 @@ function grillPage() {
   return `${state.chat.error ? `<p class="message">${escape(state.chat.error)}</p>` : ""}
     ${keepLine()}
     <div class="grill">
-      <div class="current">${card ? choiceCard(card, grilling) : `<p class="quiet empty-card">${grilling.cards.length === 0 ? "No question yet. The AI asks them in the chat beside Workshop, one at a time, and each comes here." : "Nothing open. The AI asks the next question in the chat, or offers to write the spec when it thinks the grilling is done."}</p>`}
+      <div class="current">${card && preparing ? preparing : ""}${card ? choiceCard(card, grilling) : grilling.round.length > 0 ? roundDone(grilling, preparing) : preparing || `<p class="quiet empty-card">${grilling.cards.length === 0 ? "No question yet. The AI asks them in the chat beside Workshop, a round at a time, and they come here together." : "Nothing open. The AI asks the next round in the chat, or offers to write the spec when it thinks the grilling is done."}</p>`}
         ${steps}
       </div>
       ${state.compact ? `<button type="button" id="decided-sheet" class="decided-button">Decided (${decided.length})</button>` : `<aside class="decided" aria-label="Decided">${list}</aside>`}
@@ -1814,7 +1904,7 @@ function grillStart() {
   if (!project) return `<p class="quiet">Pick or add a project to grill a feature for it.</p>`;
   return `<section class="panel start-grill" aria-label="Start grilling">
     <h2>Grill a feature for ${escape(project.repo)}</h2>
-    <p class="quiet">A chat beside Workshop asks you one question at a time, and keeps what you decide. Or open one of Workshop's chats beside it to carry on.</p>
+    <p class="quiet">A chat beside Workshop asks you its questions in rounds, one card at a time here, and keeps what you decide. Or open one of Workshop's chats beside it to carry on.</p>
     ${keepLine()}
     <label class="field">What do you want to build? <textarea id="idea" rows="4">${escape(state.grill.idea)}</textarea></label>
     <div class="actions"><button type="button" id="start-grill"${state.grill.posting || state.grill.idea.trim() === "" ? " disabled" : ""}>${state.grill.posting ? "Starting…" : "Start grilling"}</button></div>
@@ -1829,11 +1919,37 @@ function decidedList(decided, card) {
   return `<h2>Decided <span class="count">${decided.length}</span></h2>${items}`;
 }
 
+/** The round answered, waiting to go: while the AI still writes, or when sending failed, with Send the answers. */
+function roundDone(grilling, preparing) {
+  const count = grilling.round.length;
+  return `${preparing}<section class="choice round-done" aria-label="Round answered">
+    ${roundNav(grilling, null)}
+    <p>${count === 1 ? "The question is answered" : `All ${count} questions are answered`}, and not sent yet.${grilling.preparing ? " The AI is still writing: the questions it adds join this round." : ""}</p>
+    <div class="actions"><button type="button" id="send-round" class="primary"${state.grill.posting || grilling.preparing ? " disabled" : ""}>Send the answers</button></div>
+  </section>`;
+}
+
+/** The round's cards, each one tap away: answered ones marked, the one up now current. */
+function roundNav(grilling, card) {
+  if (grilling.round.length < 2) return "";
+  const count = grilling.round.length;
+  const buttons = grilling.round.map((id, at) => {
+    const held = grilling.held[id];
+    const label = `Question ${at + 1} of ${count}${held ? `, answered: ${held.answer}` : ""}`;
+    return `<button type="button" class="step${held ? " answered" : ""}" data-round="${escape(id)}" aria-label="${escape(label)}"${card?.id === id ? ' aria-current="step"' : ""}>${at + 1}</button>`;
+  }).join("");
+  return `<nav class="round" aria-label="This round">${buttons}</nav>`;
+}
+
 /** The question up now, as a large Choice card: the AI's pick ticked already, each option's reason, room for your own answer, Accept and Discuss. */
 function choiceCard(card, grilling) {
   const fields = card.fields;
   const reopened = state.grill.reopened === card.id;
-  const head = `<h2 class="question">${escape(G.questionOf(fields))}</h2>
+  const place = grilling.round.indexOf(card.id);
+  const progress = place !== -1 && grilling.round.length > 1
+    ? `<div class="progress"><span class="of">${place + 1} of ${grilling.round.length}</span>${place > 0 ? `<button type="button" id="round-back">Back</button>` : ""}</div>${roundNav(grilling, card)}`
+    : "";
+  const head = `${progress}<h2 class="question">${escape(G.questionOf(fields))}</h2>
     ${reopened ? `<p class="quiet">Decided before: <b>${escape(grilling.answers[card.id]?.answer ?? "")}</b>. Accept sends the new answer.</p>` : ""}
     ${fields.context ? `<div class="text context">${escape(fields.context)}</div>` : ""}`;
   const discussButton = `<button type="button" id="discuss">Discuss</button>`;
@@ -1988,6 +2104,9 @@ $("view").addEventListener("click", (event) => {
   }
   if (target.id === "start-grill") return void startGrilling();
   if (target.id === "accept") return void acceptCard();
+  if (target.id === "send-round") return void sendRound();
+  if (target.id === "round-back") return goInRound(null);
+  if (target.dataset.round) return goInRound(target.dataset.round);
   if (target.id === "discuss") return void discuss();
   if (target.dataset.reopen) {
     const open = readGrilling().open.includes(target.dataset.reopen);

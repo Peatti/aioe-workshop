@@ -114,6 +114,12 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .option .hint { display: block; color: var(--quiet); font-size: 13px; }
 .recommended { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 0 6px; }
 .choice .why { margin: 10px 0 0; }
+.choice .progress { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; color: var(--quiet); }
+.round { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.round .step { min-width: 32px; padding: 4px 8px; background: var(--bg); }
+.round .step.answered { color: var(--accent); }
+.round .step[aria-current="step"] { border-color: var(--accent); }
+.preparing { color: var(--quiet); margin: 0 0 10px; }
 .steps { margin-top: 12px; }
 .empty-card { background: var(--panel); border-radius: 10px; padding: 18px; margin: 0; }
 .decided { background: var(--panel); border-radius: 8px; padding: 10px; }

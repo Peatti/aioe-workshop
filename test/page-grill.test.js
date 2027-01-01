@@ -1,13 +1,15 @@
 // Grilling in the apps test kit's fake host, with Workshop's own chat beside it (see fake-workshop.js): a Choice card
-// with its pick ticked and Accept, the user's own answer, Discuss, reopening a decision from the Decided list (a sheet
-// on a phone), starting a grilling chat in the project, and Write spec and Cut tickets publishing nothing until the
-// user OKs the draft, then publishing and queuing the tickets in order.
+// with its pick ticked and Accept, rounds of cards answered one after another and sent in one message, going back,
+// the user's own answer, Discuss, reopening a decision from the Decided list (a sheet on a phone), starting a grilling
+// chat in the project, and Write spec and Cut tickets publishing nothing until the user OKs the draft, then publishing
+// and queuing the tickets in order. The fake host doesn't echo what the app sends, nor run turns: the tests send the
+// chat's `user_message` and `turn_ended` events as the engine would.
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { skip, kit } = require("./kit.js");
 const { readIdeaNote } = require("../keep.js");
-const { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, project, note } = require("./fake-workshop.js");
+const { madeUpStore, startWorkshop, githubCalls, projectCalls, finish, project, note, reload } = require("./fake-workshop.js");
 
 const WIDE = { width: 1400, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -25,11 +27,16 @@ const storage = {
   other: true,
 };
 const units = { question: "Which units?", options: ["Celsius", "Fahrenheit"], pick: "Celsius", why: "The kettle is sold in Europe." };
-const choice = (id, fields) => ({ kind: "card_shown", card: { id, type: "choice", fields }, changed: false });
+const whistle = { question: "Should it whistle?", options: ["Yes", "No"], pick: "Yes" };
+const limit = { question: "How many boil times are kept?", options: ["10", "100"], pick: "10" };
+const choice = (id, fields, changed = false) => ({ kind: "card_shown", card: { id, type: "choice", fields }, changed });
+const ended = { kind: "turn_ended", stopReason: "end_turn" };
+/** The chat's message for what Workshop sent, as the engine gives it back. */
+const echo = (text) => ({ kind: "user_message", text, fromApp: "workshop" });
 
 /** Workshop started, with the board read and the Grilling page open on a chat beside it holding `events`. */
-async function grilling({ viewport = WIDE, events = [] } = {}) {
-  const started = await startWorkshop({ viewport });
+async function grilling({ viewport = WIDE, events = [], store = madeUpStore() } = {}) {
+  const started = await startWorkshop({ viewport, store });
   const { host, frame } = started;
   await frame.locator(".card").first().waitFor({ timeout: 10_000 });
   await host.showChat({ sessionId: CHAT, events });
@@ -42,7 +49,7 @@ const decided = (frame) => frame.locator("aside.decided .decisions li");
 const posts = (host) => host.record.posts.map((post) => post.text);
 
 test("the question is a large Choice card with the pick ticked and each option's reason; Accept sends it, and it is decided", options, async () => {
-  const { host, frame } = await grilling({ events: [{ kind: "user_message", text: "Grill me", fromApp: "workshop" }, choice("c1", storage)] });
+  const { host, frame } = await grilling({ events: [echo("Grill me"), choice("c1", storage), ended] });
   const { poll } = await kit();
   try {
     const card = current(frame);
@@ -60,9 +67,15 @@ test("the question is a large Choice card with the pick ticked and each option's
     assert.equal(host.record.posts[0].chat, CHAT);
     await poll(() => decided(frame).allInnerTexts()).toEqual(["Where are the boil times kept?\nIn a file"]);
     await frame.getByText("Nothing open.").waitFor();
+    // A round of one shows no "1 of 1".
+    assert.equal(await frame.locator(".progress").count(), 0);
 
-    // The next question comes up as the AI asks it.
+    // The next question comes up once the AI's turn ends.
+    await host.sendChatEvent(echo(posts(host)[0]));
     await host.sendChatEvent(choice("c2", units));
+    await frame.getByText("Preparing the questions: 1 so far…").waitFor();
+    assert.equal(await current(frame).count(), 0);
+    await host.sendChatEvent(ended);
     await current(frame).getByRole("heading", { name: "Which units?" }).waitFor();
     assert.equal(await current(frame).getByRole("radio", { name: "Celsius" }).isChecked(), true);
   } finally {
@@ -76,11 +89,15 @@ test("the user's own answer goes in place of the pick, and an answer given in th
   try {
     await current(frame).getByRole("textbox", { name: /Your own answer/ }).fill("In the kettle's own flash");
     await current(frame).getByRole("button", { name: "Accept" }).click();
-    await poll(() => posts(host)).toEqual(["Answer to card c1, “Where are the boil times kept?”:\nIn the kettle's own flash"]);
     await current(frame).getByRole("heading", { name: "Which units?" }).waitFor();
+    assert.deepEqual(posts(host), []);
 
-    // Answered in the chat instead: decided, and nothing is sent from here.
+    // Answered in the chat instead: decided, and the rest of the round, all answered now, goes on the user's press.
     await host.sendChatEvent({ kind: "card_answered", cardId: "c2", answer: "Fahrenheit", text: "Fahrenheit" });
+    await frame.getByText("The question is answered, and not sent yet.").waitFor();
+    assert.deepEqual(posts(host), []);
+    await frame.getByRole("button", { name: "Send the answers" }).click();
+    await poll(() => posts(host)).toEqual(["Answer to card c1, “Where are the boil times kept?”:\nIn the kettle's own flash"]);
     await poll(() => decided(frame).allInnerTexts()).toEqual(["Where are the boil times kept?\nIn the kettle's own flash", "Which units?\nFahrenheit"]);
     assert.equal(host.record.posts.length, 1);
   } finally {
@@ -97,6 +114,219 @@ test("Discuss brings the chat beside Workshop, sending nothing, and the question
     await frame.getByText("Discuss it in the chat beside Workshop.").waitFor();
     assert.deepEqual(host.record.posts, []);
     assert.equal(await current(frame).getByRole("heading", { name: "Where are the boil times kept?" }).count(), 1);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a round comes up once the AI's turn ends; Accept moves straight to the next, and the answers go together after the last", options, async () => {
+  const { host, frame } = await grilling({ events: [echo("Grill me"), choice("c1", storage), choice("c2", units)] });
+  const { poll } = await kit();
+  try {
+    // While the AI writes the round, the page says so, with how many so far.
+    await frame.getByText("Preparing the questions: 2 so far…").waitFor();
+    await host.sendChatEvent(choice("c3", whistle));
+    await frame.getByText("Preparing the questions: 3 so far…").waitFor();
+    assert.equal(await current(frame).count(), 0);
+    await host.sendChatEvent(ended);
+
+    const card = current(frame);
+    await card.getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
+    assert.equal(await card.locator(".progress .of").innerText(), "1 of 3");
+    assert.match(await frame.getByRole("button", { name: /^Grilling/ }).innerText(), /3/);
+    await card.getByRole("radio", { name: /In SQLite/ }).check();
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "Which units?" }).waitFor();
+    assert.equal(await card.locator(".progress .of").innerText(), "2 of 3");
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "Should it whistle?" }).waitFor();
+    assert.deepEqual(posts(host), []);
+
+    // Back to change an answer is one tap: Back, or the question's place in the round, its answer ticked.
+    await card.getByRole("button", { name: "Question 1 of 3, answered: In SQLite" }).click();
+    await card.getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
+    assert.equal(await card.getByRole("radio", { name: /In SQLite/ }).isChecked(), true);
+    await card.getByRole("radio", { name: /In a file/ }).check();
+    await card.getByRole("button", { name: "Accept" }).click();
+    // Straight on to the question not answered yet.
+    await card.getByRole("heading", { name: "Should it whistle?" }).waitFor();
+    await card.getByRole("button", { name: "Back" }).click();
+    await card.getByRole("heading", { name: "Which units?" }).waitFor();
+    assert.equal(await card.getByRole("radio", { name: "Celsius" }).isChecked(), true);
+    await card.getByRole("radio", { name: "Fahrenheit" }).check();
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "Should it whistle?" }).waitFor();
+    assert.deepEqual(posts(host), []);
+    assert.equal(await decided(frame).count(), 0);
+
+    // After the last, one message with the round's answers.
+    await card.getByRole("button", { name: "Accept" }).click();
+    await poll(() => posts(host)).toEqual([
+      "Answers to this round:\n\n" +
+        "Answer to card c1, “Where are the boil times kept?”:\nIn a file\n\n" +
+        "Answer to card c2, “Which units?”:\nFahrenheit\n\n" +
+        "Answer to card c3, “Should it whistle?”:\nYes",
+    ]);
+    assert.equal(host.record.posts[0].chat, CHAT);
+    await poll(() => decided(frame).allInnerTexts()).toEqual(["Where are the boil times kept?\nIn a file", "Which units?\nFahrenheit", "Should it whistle?\nYes"]);
+
+    // The second round: the engine gives the message back, the AI asks what depends on those answers.
+    await host.sendChatEvent(echo(posts(host)[0]));
+    await host.sendChatEvent(choice("c4", limit));
+    await host.sendChatEvent(choice("c5", { question: "Where does the file go?", options: ["Beside the firmware", "On the card"], pick: "On the card" }));
+    await frame.getByText("Preparing the questions: 2 so far…").waitFor();
+    await host.sendChatEvent(ended);
+    await card.getByRole("heading", { name: "How many boil times are kept?" }).waitFor();
+    assert.equal(await card.locator(".progress .of").innerText(), "1 of 2");
+    // The first round's answers, read back from the chat, are still decided.
+    assert.equal(await decided(frame).count(), 3);
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("button", { name: "Accept" }).click();
+    await poll(() => posts(host).length).toBe(2);
+    assert.equal(posts(host)[1], "Answers to this round:\n\nAnswer to card c4, “How many boil times are kept?”:\n10\n\nAnswer to card c5, “Where does the file go?”:\nOn the card");
+  } finally {
+    await finish(host);
+  }
+});
+
+test("Discuss mid-round keeps the answers so far; a card the AI changes or adds joins the round", options, async () => {
+  const { host, frame } = await grilling({ events: [echo("Grill me"), choice("c1", storage), choice("c2", units), choice("c3", whistle), ended] });
+  const { poll } = await kit();
+  try {
+    const card = current(frame);
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "Which units?" }).waitFor();
+    await card.getByRole("button", { name: "Discuss" }).click();
+    await poll(() => host.record.shows.map((show) => show.chat)).toEqual([CHAT]);
+
+    // The user talks it over in the chat; the AI changes the first card, already answered, and adds one.
+    await host.sendChatEvent({ kind: "user_message", text: "Why not SQLite?", fromApp: null });
+    await host.sendChatEvent(choice("c1", { ...storage, pick: "In SQLite", why: "Queries matter after all." }, true));
+    await host.sendChatEvent(choice("c4", limit));
+    // The round stays up while the AI answers: the card it added waits.
+    await card.getByRole("heading", { name: "Which units?" }).waitFor();
+    await frame.getByText("Preparing the questions: 1 so far…").waitFor();
+    assert.equal(await card.locator(".progress .of").innerText(), "2 of 3");
+    await host.sendChatEvent(ended);
+    await poll(() => card.locator(".progress .of").innerText()).toBe("2 of 4");
+
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "Should it whistle?" }).waitFor();
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "How many boil times are kept?" }).waitFor();
+    await card.getByRole("button", { name: "Accept" }).click();
+    // The changed card's answer no longer stands: it comes up again, with the AI's new pick.
+    await card.getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
+    assert.equal(await card.getByRole("radio", { name: /In SQLite/ }).isChecked(), true);
+    assert.deepEqual(posts(host), []);
+    await card.getByRole("button", { name: "Accept" }).click();
+    await poll(() => posts(host)).toEqual([
+      "Answers to this round:\n\n" +
+        "Answer to card c1, “Where are the boil times kept?”:\nIn SQLite\n\n" +
+        "Answer to card c2, “Which units?”:\nCelsius\n\n" +
+        "Answer to card c3, “Should it whistle?”:\nYes\n\n" +
+        "Answer to card c4, “How many boil times are kept?”:\n10",
+    ]);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a round answered while the AI still writes goes once its turn ends; one refused waits for Send the answers", options, async () => {
+  const store = madeUpStore();
+  const { host, frame } = await grilling({ store, events: [echo("Grill me"), choice("c1", storage), choice("c2", units), ended] });
+  const { poll } = await kit();
+  try {
+    const card = current(frame);
+    await card.getByRole("button", { name: "Accept" }).click();
+    // The user asks something in the chat; the AI is still answering when the round is done.
+    await host.sendChatEvent({ kind: "user_message", text: "Is Kelvin an option?", fromApp: null });
+    await card.getByRole("button", { name: "Accept" }).click();
+    await frame.getByText("All 2 questions are answered, and not sent yet. The AI is still writing").waitFor();
+    assert.equal(await frame.getByRole("button", { name: "Send the answers" }).isDisabled(), true);
+    assert.deepEqual(posts(host), []);
+    // The turn ends, and the round goes, but the engine says the chat is still busy: the answers wait for the user.
+    store.postsBusy = 1;
+    await host.sendChatEvent(ended);
+    await frame.getByText("The AI is still answering, so Workshop can't send the round's answers yet.", { exact: false }).waitFor();
+    assert.deepEqual(posts(host), []);
+    // Nothing is sent again by itself as the chat goes on.
+    await host.sendChatEvent({ kind: "agent_message", text: "Kelvin is for labs." });
+    await host.sendChatEvent(ended);
+    assert.deepEqual(posts(host), []);
+    await frame.getByRole("button", { name: "Send the answers" }).click();
+    await poll(() => posts(host)).toEqual(["Answers to this round:\n\nAnswer to card c1, “Where are the boil times kept?”:\nIn a file\n\nAnswer to card c2, “Which units?”:\nCelsius"]);
+    await poll(() => decided(frame).count()).toBe(2);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a card the AI changes after its answer was sent is open again, in a round of its own", options, async () => {
+  const events = [choice("c1", storage), choice("c2", units), echo("Answers to this round:\n\nAnswer to card c1, “Where are the boil times kept?”:\nIn a file\n\nAnswer to card c2, “Which units?”:\nCelsius"), ended];
+  const { host, frame } = await grilling({ events });
+  const { poll } = await kit();
+  try {
+    await frame.getByText("Nothing open.").waitFor();
+    assert.equal(await decided(frame).count(), 2);
+    await host.sendChatEvent({ kind: "user_message", text: "Actually, we sell in the US too.", fromApp: null });
+    await host.sendChatEvent(choice("c2", { ...units, pick: "Fahrenheit" }, true));
+    await host.sendChatEvent(ended);
+    await current(frame).getByRole("heading", { name: "Which units?" }).waitFor();
+    assert.equal(await current(frame).getByRole("radio", { name: "Fahrenheit" }).isChecked(), true);
+    assert.deepEqual(await decided(frame).allInnerTexts(), ["Where are the boil times kept?\nIn a file"]);
+    await current(frame).getByRole("button", { name: "Accept" }).click();
+    await poll(() => posts(host)).toEqual(["Answer to card c2, “Which units?”:\nFahrenheit"]);
+    await poll(() => decided(frame).allInnerTexts()).toEqual(["Where are the boil times kept?\nIn a file", "Which units?\nFahrenheit"]);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a round's answers not sent yet survive closing Workshop, kept in the chat's note", options, async () => {
+  const { host, frame } = await grilling({ events: [echo("Grill me"), choice("c1", storage), choice("c2", units), choice("c3", whistle), ended] });
+  const { poll } = await kit();
+  try {
+    const card = current(frame);
+    await card.getByRole("radio", { name: /In SQLite/ }).check();
+    await card.getByRole("button", { name: "Accept" }).click();
+    await card.getByRole("heading", { name: "Which units?" }).waitFor();
+    await poll(() => note(host, `workshop/grilling/${CHAT}`) ?? "").toMatch(/"round": \{\n    "c1": \{\n      "answer": "In SQLite"/);
+
+    await reload(host, CHAT);
+    await frame.getByRole("button", { name: /^Grilling/ }).click();
+    const again = current(host.frame);
+    await again.getByRole("heading", { name: "Which units?" }).waitFor();
+    assert.equal(await again.locator(".progress .of").innerText(), "2 of 3");
+    await again.getByRole("button", { name: "Question 1 of 3, answered: In SQLite" }).waitFor();
+    await again.getByRole("button", { name: "Accept" }).click();
+    await again.getByRole("button", { name: "Accept" }).click();
+    await poll(() => posts(host).length).toBe(1);
+    assert.match(posts(host)[0], /Answer to card c1, “Where are the boil times kept\?”:\nIn SQLite\n\nAnswer to card c2/);
+    // Sent, the note holds no round's answers.
+    await poll(() => note(host, `workshop/grilling/${CHAT}`) ?? "").toMatch(/"round": \{\}/);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a chat from before rounds, one answer per message, still reads", options, async () => {
+  const events = [
+    echo("Grill me about this, for ada-example/kettle, one question at a time:\n\nKeep the boil times"),
+    choice("c1", storage),
+    ended,
+    echo("Answer to card c1, “Where are the boil times kept?”:\nIn SQLite"),
+    choice("c2", units),
+    ended,
+    echo("Answer to card c2, “Which units?”:\nFahrenheit"),
+    choice("c3", whistle),
+    ended,
+  ];
+  const { host, frame } = await grilling({ events });
+  try {
+    await current(frame).getByRole("heading", { name: "Should it whistle?" }).waitFor();
+    assert.deepEqual(await decided(frame).allInnerTexts(), ["Where are the boil times kept?\nIn SQLite", "Which units?\nFahrenheit"]);
+    assert.equal(await frame.locator(".progress").count(), 0);
   } finally {
     await finish(host);
   }
@@ -152,7 +382,8 @@ test("with no chat beside it, Start grilling starts a project chat of Workshop's
     assert.equal(await start.isDisabled(), true);
     await frame.getByRole("textbox", { name: "What do you want to build?" }).fill("Keep the boil times");
     await start.click();
-    await poll(() => posts(host)).toEqual(["Grill me about this, for ada-example/kettle, one question at a time:\n\nKeep the boil times"]);
+    await poll(() => posts(host).length).toBe(1);
+    assert.match(posts(host)[0], /^Grill me about this, for ada-example\/kettle, in rounds: ask every question you can without guessing at an answer still to come, each as its own Choice card, all in this turn, then wait for the round's answers\. [^\n]*\n\nKeep the boil times$/);
     assert.equal(host.record.started.length, 1);
     const sent = host.record.messages.filter((each) => each.from === "app").map((each) => each.message).find((message) => message?.method === "ui/message");
     assert.deepEqual(sent.params._meta, { "aioe/project": "kettle" });

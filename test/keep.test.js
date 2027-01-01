@@ -50,6 +50,7 @@ test("a grilling's note is read leniently: what can't be read is left out, and a
       spec: { title: "Boil times", extra: true },
       tickets: { tickets: [{ key: "t1", title: "Keep them", blockedBy: ["t9", 0, 12, null] }, { title: "No key" }, { key: "t1", title: "Twice" }], published: { t1: { number: 8 }, t7: { number: 9 } }, linked: [4, "8<7"], queued: ["8", 8] },
     },
+    round: { c1: { answer: "In a file", at: 3 }, c2: { answer: "", at: 4 }, c3: { answer: "Celsius" } },
     unknown: "ignored",
   })));
   assert.equal(read.unreadable, undefined);
@@ -61,6 +62,7 @@ test("a grilling's note is read leniently: what can't be read is left out, and a
       spec: { project: null, title: "Boil times", body: "", from: null },
       tickets: { project: null, from: null, tickets: [ticket("t1", "Keep them", ["t9", 12])], published: { t1: { number: 8, title: "", body: "" } }, linked: ["8<7"], queued: [8] },
     },
+    round: { c1: { answer: "In a file", at: 3 } },
   });
   assert.deepEqual(K.readGrillingNote(block("{ not json")), { record: K.recordOf(null), unreadable: true });
   assert.deepEqual(K.readGrillingNote(""), { record: K.recordOf(null), unreadable: false });
