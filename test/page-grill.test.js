@@ -35,8 +35,8 @@ const ended = { kind: "turn_ended", stopReason: "end_turn" };
 const echo = (text) => ({ kind: "user_message", text, fromApp: "workshop" });
 
 /** Workshop started, with the board read and the Grilling page open on a chat beside it holding `events`. */
-async function grilling({ viewport = WIDE, events = [] } = {}) {
-  const started = await startWorkshop({ viewport });
+async function grilling({ viewport = WIDE, events = [], store = madeUpStore() } = {}) {
+  const started = await startWorkshop({ viewport, store });
   const { host, frame } = started;
   await frame.locator(".card").first().waitFor({ timeout: 10_000 });
   await host.showChat({ sessionId: CHAT, events });
@@ -92,8 +92,11 @@ test("the user's own answer goes in place of the pick, and an answer given in th
     await current(frame).getByRole("heading", { name: "Which units?" }).waitFor();
     assert.deepEqual(posts(host), []);
 
-    // Answered in the chat instead: decided, and the rest of the round, all answered now, goes.
+    // Answered in the chat instead: decided, and the rest of the round, all answered now, goes on the user's press.
     await host.sendChatEvent({ kind: "card_answered", cardId: "c2", answer: "Fahrenheit", text: "Fahrenheit" });
+    await frame.getByText("The question is answered, and not sent yet.").waitFor();
+    assert.deepEqual(posts(host), []);
+    await frame.getByRole("button", { name: "Send the answers" }).click();
     await poll(() => posts(host)).toEqual(["Answer to card c1, “Where are the boil times kept?”:\nIn the kettle's own flash"]);
     await poll(() => decided(frame).allInnerTexts()).toEqual(["Where are the boil times kept?\nIn the kettle's own flash", "Which units?\nFahrenheit"]);
     assert.equal(host.record.posts.length, 1);
@@ -224,6 +227,36 @@ test("Discuss mid-round keeps the answers so far; a card the AI changes or adds 
         "Answer to card c3, “Should it whistle?”:\nYes\n\n" +
         "Answer to card c4, “How many boil times are kept?”:\n10",
     ]);
+  } finally {
+    await finish(host);
+  }
+});
+
+test("a round answered while the AI still writes goes once its turn ends; one refused waits for Send the answers", options, async () => {
+  const store = madeUpStore();
+  const { host, frame } = await grilling({ store, events: [echo("Grill me"), choice("c1", storage), choice("c2", units), ended] });
+  const { poll } = await kit();
+  try {
+    const card = current(frame);
+    await card.getByRole("button", { name: "Accept" }).click();
+    // The user asks something in the chat; the AI is still answering when the round is done.
+    await host.sendChatEvent({ kind: "user_message", text: "Is Kelvin an option?", fromApp: null });
+    await card.getByRole("button", { name: "Accept" }).click();
+    await frame.getByText("All 2 questions are answered, and not sent yet. The AI is still writing").waitFor();
+    assert.equal(await frame.getByRole("button", { name: "Send the answers" }).isDisabled(), true);
+    assert.deepEqual(posts(host), []);
+    // The turn ends, and the round goes, but the engine says the chat is still busy: the answers wait for the user.
+    store.postsBusy = 1;
+    await host.sendChatEvent(ended);
+    await frame.getByText("The AI is still answering, so Workshop can't send the round's answers yet.", { exact: false }).waitFor();
+    assert.deepEqual(posts(host), []);
+    // Nothing is sent again by itself as the chat goes on.
+    await host.sendChatEvent({ kind: "agent_message", text: "Kelvin is for labs." });
+    await host.sendChatEvent(ended);
+    assert.deepEqual(posts(host), []);
+    await frame.getByRole("button", { name: "Send the answers" }).click();
+    await poll(() => posts(host)).toEqual(["Answers to this round:\n\nAnswer to card c1, “Where are the boil times kept?”:\nIn a file\n\nAnswer to card c2, “Which units?”:\nCelsius"]);
+    await poll(() => decided(frame).count()).toBe(2);
   } finally {
     await finish(host);
   }

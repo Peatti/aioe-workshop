@@ -153,6 +153,8 @@ test("a round's answers go in one message, which reads back as each card's answe
   assert.equal(G.roundMessage([{ card: c1, answer: "In SQLite" }]), G.answerMessage(c1, "In SQLite"));
   assert.deepEqual(G.readAnswers(G.answerMessage(c1, "In SQLite")), [{ cardId: "c1", answer: "In SQLite" }]);
   assert.deepEqual(G.readAnswers("Grill me about this"), []);
+  // A message from before rounds whose question ran over lines still reads.
+  assert.deepEqual(G.readAnswers("Answer to card c2, “Which\nunits?”:\nCelsius"), [{ cardId: "c2", answer: "Celsius" }]);
 
   // Read from the chat, both are decided.
   const read = G.readGrilling([choice("c1", storage), choice("c2", units), { kind: "user_message", text: message, fromApp: "workshop" }, { kind: "turn_ended" }]);

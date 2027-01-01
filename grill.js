@@ -69,7 +69,8 @@
     const words = text(message);
     const body = words.startsWith("Answers to this round:\n") ? words.slice("Answers to this round:\n".length).replace(/^\s+/, "") : words;
     if (!body.startsWith("Answer to card ")) return [];
-    const heads = [...body.matchAll(/^Answer to card (\S+), “.*”:$/gm)];
+    // A question may run over lines in a message from before rounds, so a head ends at its closing quote and colon.
+    const heads = [...body.matchAll(/(?:^|\n)Answer to card (\S+), “[\s\S]*?”:\n/g)];
     if (heads.length === 0 || heads[0].index !== 0) return [];
     return heads.flatMap((head, at) => {
       const answer = body.slice(head.index + head[0].length, at + 1 < heads.length ? heads[at + 1].index : body.length).trim();
