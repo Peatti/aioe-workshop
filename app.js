@@ -1293,14 +1293,14 @@ async function askForDraft(kind, withSkill = true) {
   const text = kind === "spec" ? G.specRequest(skill) : G.ticketsRequest(spec, skill);
   // Asked from here on in the chat, before the message goes: the AI's reply can come before `ui/message` answers.
   state.grill = { ...state.grill, noSkill: null, asked: { ...state.grill.asked, [kind]: state.chat.events.length } };
-  const missing = (error) => {
+  let missing = null;
+  const refused = (error) => {
     if (error?.code !== "no_skill") return null;
-    const name = typeof error.data?.skill === "string" && error.data.skill !== "" ? error.data.skill : skill;
-    if (state.chat.id === chat) state.grill = { ...state.grill, noSkill: { kind, skill: name } };
-    return `This chat wasn't given the ${name} skill, so Workshop sent nothing.`;
+    missing = error.data?.skill || skill;
+    return `This chat wasn't given the ${missing} skill, so Workshop sent nothing.`;
   };
-  if (!(await post(text, kind === "spec" ? "ask for the spec" : "ask for the tickets", skill ? { "aioe/skill": skill } : null, missing))) {
-    if (state.chat.id === chat) state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: null } };
+  if (!(await post(text, kind === "spec" ? "ask for the spec" : "ask for the tickets", skill ? { "aioe/skill": skill } : null, refused))) {
+    if (state.chat.id === chat) state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: null }, noSkill: missing ? { kind, skill: missing } : null };
     return render();
   }
   if (state.chat.id !== chat) return;
@@ -1960,7 +1960,7 @@ function noSkillCard() {
   const step = missing.kind === "spec" ? "the spec" : "the tickets";
   return `<section class="choice no-skill" aria-label="Skill missing">
     <p>This chat wasn't given the <code>${escape(missing.skill)}</code> skill, so Workshop sent nothing. Add it to your library to use it in your next chat, or go on without it: Workshop asks for ${step} in its own words.</p>
-    <div class="actions"><button type="button" id="without-skill" class="primary">Go on without it</button><button type="button" id="keep-no-skill">Not now</button></div>
+    <div class="actions"><button type="button" id="without-skill" class="primary">Go on without it</button><button type="button" id="dismiss-no-skill">Not now</button></div>
   </section>`;
 }
 
@@ -2279,7 +2279,7 @@ $("view").addEventListener("click", (event) => {
     if (!kind || state.grill.posting) return;
     return void askForDraft(kind, false);
   }
-  if (target.id === "keep-no-skill") {
+  if (target.id === "dismiss-no-skill") {
     state.grill = { ...state.grill, noSkill: null };
     state.said = "";
     return render();
