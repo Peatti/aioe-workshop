@@ -53,13 +53,27 @@ const box = (locator) =>
   });
 
 /** The frame's window: its size, how far it is scrolled, and how far it can be. */
-const window_ = (frame) =>
+const viewport = (frame) =>
   frame.locator("body").evaluate(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
     scrolled: window.scrollY,
     most: document.documentElement.scrollHeight - window.innerHeight,
   }));
+
+/** How the card's buttons are placed: `fixed` floating, `static` in the page. */
+const position = (frame) => current(frame).locator(".choice-actions").evaluate((element) => getComputedStyle(element).position);
+
+/** Scrolled to the end of the page: whether the last option and the own-answer box are in view and clear of the buttons. */
+async function clearAtTheEnd(frame) {
+  await frame.locator("body").evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const view = await viewport(frame);
+  if (view.scrolled !== view.most) return false;
+  const actions = await box(current(frame).locator(".choice-actions"));
+  const last = await box(current(frame).locator(".option").last());
+  const answer = await box(current(frame).getByRole("textbox", { name: /Your own answer/ }));
+  return answer.bottom <= view.height && !overlap(last, actions) && !overlap(answer, actions);
+}
 
 const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
@@ -68,10 +82,9 @@ const buttons = (frame) => current(frame).locator(".choice-actions button").allI
 
 /** Whether the card's buttons float, at the bottom right of the frame, within it, without its being scrolled. */
 async function floating(frame) {
-  const view = await window_(frame);
+  const view = await viewport(frame);
   const actions = await box(current(frame).locator(".choice-actions"));
-  const position = await current(frame).locator(".choice-actions").evaluate((element) => getComputedStyle(element).position);
-  return position === "fixed" && actions.bottom <= view.height && actions.bottom >= view.height - 24 && actions.right <= view.width && actions.right >= view.width - 24 && actions.top >= 0;
+  return (await position(frame)) === "fixed" && actions.bottom <= view.height && actions.bottom >= view.height - 24 && actions.right <= view.width && actions.right >= view.width - 24 && actions.top >= 0;
 }
 
 test("on a phone, Accept and Discuss float in view on a long card, and the last option and the box scroll clear of them", options, async () => {
@@ -81,22 +94,15 @@ test("on a phone, Accept and Discuss float in view on a long card, and the last 
     await current(frame).getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
     // Polled: the stylesheet may come after the first drawing.
     await poll(() => floating(frame)).toBe(true);
-    const start = await window_(frame);
+    const start = await viewport(frame);
     assert.equal(start.scrolled, 0);
     assert.ok(start.most > 0, "the card is longer than the phone's screen");
     assert.deepEqual(await buttons(frame), ["Accept", "Discuss"]);
-    const last = current(frame).getByRole("radio", { name: /In the kettle's flash/ }).locator("xpath=ancestor::label");
+    const last = current(frame).locator(".option").last();
     assert.ok((await box(last)).top > start.height, "the last option is out of view at first");
 
     // At the end of the scroll, the last option and the box are clear of the buttons.
-    await frame.locator("body").evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await poll(() => window_(frame).then((view) => view.scrolled === view.most && view.most > 0)).toBe(true);
-    const actions = await box(current(frame).locator(".choice-actions"));
-    const answer = await box(current(frame).getByRole("textbox", { name: /Your own answer/ }));
-    const view = await window_(frame);
-    assert.ok(answer.bottom <= view.height, "the box is in view");
-    assert.equal(overlap(await box(last), actions), false, "the last option is clear of the buttons");
-    assert.equal(overlap(answer, actions), false, "the box is clear of the buttons");
+    await poll(() => clearAtTheEnd(frame)).toBe(true);
 
     // Accept, scrolled to the top again, works from where it floats.
     await frame.locator("body").evaluate(() => window.scrollTo(0, 0));
@@ -119,13 +125,15 @@ test("on a phone, Keep it floats with them for a reopened decision, and a card a
     await current(frame).getByRole("heading", { name: "What is the kettle called?" }).waitFor();
     await poll(() => floating(frame)).toBe(true);
     assert.deepEqual(await buttons(frame), ["Discuss"]);
-    assert.equal((await window_(frame)).scrolled, 0);
+    assert.equal((await viewport(frame)).scrolled, 0);
 
     await frame.getByRole("button", { name: "Decided (1)" }).click();
     await frame.getByRole("dialog", { name: "Decided" }).getByRole("button", { name: /Where are the boil times kept\?/ }).click();
     await current(frame).getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
     await poll(() => floating(frame)).toBe(true);
     assert.deepEqual(await buttons(frame), ["Accept", "Discuss", "Keep it"]);
+    await poll(() => clearAtTheEnd(frame)).toBe(true);
+    await frame.locator("body").evaluate(() => window.scrollTo(0, 0));
 
     // Keep it, tapped where it floats, goes back to the question still open.
     await current(frame).getByRole("button", { name: "Keep it" }).click();
@@ -143,7 +151,7 @@ test("on a phone, while the own answer is typed, the buttons sit under its box, 
     await poll(() => floating(frame)).toBe(true);
     const field = current(frame).getByRole("textbox", { name: /Your own answer/ });
     await field.fill("In the lid");
-    await poll(() => current(frame).locator(".choice-actions").evaluate((element) => getComputedStyle(element).position)).toBe("static");
+    await poll(() => position(frame)).toBe("static");
     const answer = await box(field);
     const actions = await box(current(frame).locator(".choice-actions"));
     assert.equal(overlap(answer, actions), false, "the buttons don't cover the box");
@@ -168,7 +176,7 @@ test("on a wide screen, Accept and Discuss stay at the card's end", options, asy
   try {
     await current(frame).getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
     const actions = current(frame).locator(".choice-actions");
-    assert.equal(await actions.evaluate((element) => getComputedStyle(element).position), "static");
+    assert.equal(await position(frame), "static");
     const answer = await box(current(frame).getByRole("textbox", { name: /Your own answer/ }));
     const card = await box(current(frame));
     const where = await box(actions);
