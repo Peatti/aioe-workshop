@@ -175,14 +175,23 @@ test("on a wide screen, Accept and Discuss stay at the card's end", options, asy
   const { host, frame } = await grilling({ viewport: WIDE, events: [choice("c1", storage)] });
   try {
     await current(frame).getByRole("heading", { name: "Where are the boil times kept?" }).waitFor();
-    const actions = current(frame).locator(".choice-actions");
-    assert.equal(await position(frame), "static");
-    const answer = await box(current(frame).getByRole("textbox", { name: /Your own answer/ }));
-    const card = await box(current(frame));
-    const where = await box(actions);
-    assert.ok(where.top >= answer.bottom, "under the box");
-    assert.ok(where.bottom <= card.bottom, "inside the card");
-    assert.ok(where.left - card.left < 40, "at the card's left, as before");
+    const { poll } = await kit();
+    // Read in one go, and polled: a redraw between finding the buttons and reading them would read a detached copy.
+    await poll(() =>
+      frame.locator("body").evaluate(() => {
+        const card = document.querySelector('[aria-label="Current question"]');
+        const actions = card?.querySelector(".choice-actions");
+        const answer = card?.querySelector("#own-answer");
+        if (!actions || !answer) return null;
+        const [where, box, own] = [actions, card, answer].map((each) => each.getBoundingClientRect());
+        return {
+          position: getComputedStyle(actions).position,
+          underTheBox: where.top >= own.bottom,
+          insideTheCard: where.bottom <= box.bottom,
+          atTheLeft: where.left - box.left < 40,
+        };
+      }),
+    ).toEqual({ position: "static", underTheBox: true, insideTheCard: true, atTheLeft: true });
     assert.deepEqual(await buttons(frame), ["Accept", "Discuss"]);
   } finally {
     await finish(host);
