@@ -54,9 +54,10 @@ const parts = (frame) => card(frame).evaluate((section) => [...section.children]
 
 test("the AI's summary is a card where the questions were: a row per topic, then I assumed just above Write spec and To tickets", options, async () => {
   const { host, frame } = await grilling({ events: DONE });
+  const { poll } = await kit();
   try {
     await card(frame).waitFor();
-    assert.deepEqual(await rows(frame), ["Storage\nBoil times in a file, the last ten.", "Units\nCelsius only."]);
+    await poll(() => rows(frame)).toEqual(["Storage\nBoil times in a file, the last ten.", "Units\nCelsius only."]);
     const assumed = card(frame).getByRole("region", { name: "I assumed" });
     assert.deepEqual(await assumed.locator("li").allInnerTexts(), ["There's no way to clear the times beyond deleting the file."]);
     // The rows, then I assumed, then the buttons; the box to ask for a change after them, on a wide screen.
@@ -112,7 +113,8 @@ test("a change asked for on the card goes into the chat, and the new summary upd
     await card(frame).getByRole("textbox", { name: "Ask for a change" }).fill("Keep twenty boil times, not ten.");
     await send.click();
     await poll(() => posts(host)).toEqual(["Keep twenty boil times, not ten."]);
-    assert.equal(await card(frame).getByRole("textbox", { name: "Ask for a change" }).inputValue(), "");
+    // Emptied once the message is sent, which the host answers just after recording it.
+    await poll(() => card(frame).getByRole("textbox", { name: "Ask for a change" }).inputValue()).toBe("");
 
     // While the AI answers, the card stays, saying so; its new block replaces the rows.
     await host.sendChatEvent(echo(posts(host)[0]));
@@ -222,11 +224,12 @@ test("Wrap up answered with no block shows the AI's reply plainly, with both but
 
 test("on a phone the card has no box of its own, the shell's chat bar is there; a wide screen has one", options, async () => {
   const { host, frame } = await grilling({ viewport: PHONE, events: DONE });
+  const { poll } = await kit();
   try {
     await card(frame).waitFor();
     assert.equal(await card(frame).getByRole("textbox").count(), 0);
     await card(frame).getByText("To change it, say so in the chat bar below").waitFor();
-    assert.deepEqual(await rows(frame), ["Storage\nBoil times in a file, the last ten.", "Units\nCelsius only."]);
+    await poll(() => rows(frame)).toEqual(["Storage\nBoil times in a file, the last ten.", "Units\nCelsius only."]);
     await card(frame).getByRole("button", { name: "Write spec" }).waitFor();
     await card(frame).getByRole("button", { name: "To tickets" }).waitFor();
     // The topic sits above its text on a phone.
@@ -245,12 +248,13 @@ test("on a phone the card has no box of its own, the shell's chat bar is there; 
 
 test("the summary survives a reload: it is read from the chat again", options, async () => {
   const { host, frame } = await grilling({ events: DONE });
+  const { poll } = await kit();
   try {
     await card(frame).waitFor();
     await reload(host, CHAT);
     await frame.getByRole("button", { name: /^Grilling/ }).click();
     await card(frame).waitFor();
-    assert.deepEqual(await rows(frame), ["Storage\nBoil times in a file, the last ten.", "Units\nCelsius only."]);
+    await poll(() => rows(frame)).toEqual(["Storage\nBoil times in a file, the last ten.", "Units\nCelsius only."]);
     await card(frame).getByRole("region", { name: "I assumed" }).waitFor();
   } finally {
     await finish(host);

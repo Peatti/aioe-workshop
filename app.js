@@ -25,7 +25,10 @@
 // The AI ends the grilling with a ```summary block (or when Wrap up asks it to), shown as a card where the questions
 // were, read from the chat each time: the topics agreed, what it assumed, then Write spec and To tickets, and on a wide
 // screen a box asking for a change in the chat. Write spec, then To tickets (or To tickets alone), ask the AI for a
-// draft, which opens here to edit; only the user's OK publishes it to GitHub through the connector and queues the tickets in order.
+// draft with the user's `to-spec` or `to-tickets` skill (`_meta["aioe/skill"]`, apps spec 0.13), Workshop's rules on
+// top: publish nothing, the skill's questions as Choice cards first, the draft read through. A chat not given the skill
+// sends nothing, and the page says which is missing and offers to go on without it. The draft opens here to edit;
+// only the user's OK publishes it to GitHub through the connector and queues the tickets in order.
 // Once published, the draft shows it, linked, and OK'ing it again updates those issues, making only tickets added since.
 //
 // What a grilling keeps, it keeps in the brain, in Workshop's branch `workshop` (keep.js, DATA.md): one note per grilling
@@ -123,7 +126,7 @@ const escape = (text) =>
  * with; whether a message or a publish is on its way; and the change to the summary typed on its card, not sent yet.
  */
 function freshGrill(idea = "") {
-  return { idea, sent: {}, held: {}, roundCard: null, sendAfterTurn: false, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, draft: null, kept: {}, spec: null, ask: null, project: null, startedWith: "", posting: false, change: "" };
+  return { idea, sent: {}, held: {}, roundCard: null, sendAfterTurn: false, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, noSkill: null, draft: null, kept: {}, spec: null, ask: null, project: null, startedWith: "", posting: false, change: "" };
 }
 state.grill = freshGrill();
 
@@ -146,6 +149,7 @@ class CallError extends Error {
   constructor(error) {
     super(error?.message ?? "unknown error");
     this.code = error?.data?.code ?? String(error?.code ?? "error");
+    this.data = error?.data ?? null;
   }
 }
 
@@ -1107,8 +1111,11 @@ function choiceFor(card, grilling) {
   return state.grill.choice;
 }
 
-/** Sends a message into the chat beside Workshop, or starts a project chat with it: whether it went, having said why not. */
-async function post(text, what, meta = null) {
+/**
+ * Sends a message into the chat beside Workshop, or starts a project chat with it: whether it went, having said why not.
+ * `refused`, given the error, may say why itself, in words, instead.
+ */
+async function post(text, what, meta = null, refused = () => null) {
   if (state.abilities.chat.post !== true) {
     state.said = `Workshop can't ${what}: it wasn't granted to post in its chats.`;
     render();
@@ -1120,7 +1127,7 @@ async function post(text, what, meta = null) {
     await request("ui/message", { role: "user", content: [{ type: "text", text }], ...(meta ? { _meta: meta } : {}) });
     return true;
   } catch (error) {
-    state.said = error?.code === "busy" ? `The AI is still answering, so Workshop can't ${what} yet. Try again once it has.` : why(error, what);
+    state.said = refused(error) ?? (error?.code === "busy" ? `The AI is still answering, so Workshop can't ${what} yet. Try again once it has.` : why(error, what));
     return false;
   } finally {
     state.grill = { ...state.grill, posting: false };
@@ -1273,15 +1280,27 @@ async function sendChange() {
   render();
 }
 
-/** Write spec or To tickets: the AI asked for a draft, which opens here once written. */
-async function askForDraft(kind) {
+/**
+ * Write spec or To tickets: the AI asked for a draft, which opens here once written. The message runs the user's
+ * `to-spec` or `to-tickets` skill (`_meta["aioe/skill"]`, apps spec 0.13), Workshop's rules on top; without the skill
+ * (`withSkill` false, once the user chose to go on without it) it is in Workshop's own words. A chat not given the
+ * skill sends nothing, and Workshop says which is missing and offers to go on without it.
+ */
+async function askForDraft(kind, withSkill = true) {
   const chat = state.chat.id;
   const spec = state.grill.spec?.repo === currentProject()?.repo ? state.grill.spec : null;
-  const text = kind === "spec" ? G.SPEC_REQUEST : G.ticketsRequest(spec);
+  const skill = withSkill ? G.SKILLS[kind] : null;
+  const text = kind === "spec" ? G.specRequest(skill) : G.ticketsRequest(spec, skill);
   // Asked from here on in the chat, before the message goes: the AI's reply can come before `ui/message` answers.
-  state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: state.chat.events.length } };
-  if (!(await post(text, kind === "spec" ? "ask for the spec" : "ask for the tickets"))) {
-    if (state.chat.id === chat) state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: null } };
+  state.grill = { ...state.grill, noSkill: null, asked: { ...state.grill.asked, [kind]: state.chat.events.length } };
+  let missing = null;
+  const refused = (error) => {
+    if (error?.code !== "no_skill") return null;
+    missing = error.data?.skill || skill;
+    return `This chat wasn't given the ${missing} skill, so Workshop sent nothing.`;
+  };
+  if (!(await post(text, kind === "spec" ? "ask for the spec" : "ask for the tickets", skill ? { "aioe/skill": skill } : null, refused))) {
+    if (state.chat.id === chat) state.grill = { ...state.grill, asked: { ...state.grill.asked, [kind]: null }, noSkill: missing ? { kind, skill: missing } : null };
     return render();
   }
   if (state.chat.id !== chat) return;
@@ -1874,8 +1893,11 @@ function grillPage() {
   const card = currentCard(grilling);
   const decided = grilling.decided;
   const list = decidedList(decided, card);
+  // While a draft asked for has questions of its own (the skill's), it is being written: their answers don't bring
+  // the summary back, and it returns once the draft has come.
+  const draftKind = draftAskedWithQuestions(grilling);
   // With no question up, the AI's summary, where the questions were: the card comes back after any it asks later.
-  const summary = card ? null : summaryUp(grilling);
+  const summary = card || draftKind ? null : summaryUp(grilling);
   const wrapping = G.wrappingUp(state.chat.events);
   // What the AI is writing now, with no draft asked for: questions, the summary, or an answer to a change asked for.
   const working = grilling.preparing && state.grill.asked.spec === null && state.grill.asked.tickets === null;
@@ -1888,7 +1910,7 @@ function grillPage() {
     : status("Preparing the questions…");
   // Before the summary, Wrap up asks for it now; Write spec and To tickets are on the summary's card.
   const drafting = state.grill.asked.spec !== null || state.grill.asked.tickets !== null;
-  const wrapButton = summary ? "" : `<button type="button" id="wrap-up" class="quiet-button"${state.grill.posting || wrapping || drafting ? " disabled" : ""}>${wrapping ? "Wrapping up…" : "Wrap up"}</button>`;
+  const wrapButton = summary || draftKind ? "" : `<button type="button" id="wrap-up" class="quiet-button"${state.grill.posting || wrapping || drafting ? " disabled" : ""}>${wrapping ? "Wrapping up…" : "Wrap up"}</button>`;
   const empty = grilling.cards.length === 0
     ? "No question yet. The AI asks them in the chat beside Workshop, a round at a time, and they come here together."
     : "Nothing open. The AI asks the next round in the chat, or sums up what you agreed when it thinks the grilling is done.";
@@ -1901,13 +1923,45 @@ function grillPage() {
   return `${state.chat.error ? `<p class="message">${escape(state.chat.error)}</p>` : ""}
     ${keepLine()}
     <div class="grill">
-      <div class="current">${card && preparing ? preparing : ""}${card ? choiceCard(card, grilling) : summary ? summaryCard(summary, preparing) : grilling.round.length > 0 ? roundDone(grilling, preparing) : preparing || emptyCard}
+      <div class="current">${card && preparing ? preparing : ""}${noSkillCard()}${card ? choiceCard(card, grilling) : summary ? summaryCard(summary, preparing) : grilling.round.length > 0 ? roundDone(grilling, preparing) : draftKind ? draftingCard(draftKind, grilling) : preparing || emptyCard}
         ${steps}
       </div>
       ${state.compact ? `<button type="button" id="decided-sheet" class="decided-button">Decided (${decided.length})</button>` : `<aside class="decided" aria-label="Decided">${list}</aside>`}
     </div>
     ${state.compact && state.grill.decidedOpen ? `<section class="sheet decided" role="dialog" aria-label="Decided">${list}<button type="button" id="close-decided" class="cancel">Close</button></section>` : ""}
     ${state.grill.ask ? askPanel(state.grill.ask) : state.grill.draft ? draftPanel(state.grill.draft) : ""}`;
+}
+
+/**
+ * The draft asked for whose turn has shown Choice cards since the ask (the skill's questions), `spec` or `tickets`,
+ * or `null`: until the draft comes, it is what the AI is doing, in the summary's place.
+ */
+function draftAskedWithQuestions(grilling) {
+  for (const kind of ["spec", "tickets"]) {
+    const asked = state.grill.asked[kind];
+    if (asked !== null && grilling.cards.some((each) => each.at >= asked)) return kind;
+  }
+  return null;
+}
+
+/** The draft being written once its questions are answered: the step buttons stay, to ask again. */
+function draftingCard(kind, grilling) {
+  const name = kind === "spec" ? "the spec" : "the tickets";
+  const words = grilling.waiting.length > 0
+    ? `Preparing the questions: ${grilling.waiting.length} so far…`
+    : `The AI is writing ${name}. Its draft opens here to edit once written; any more questions it has come here first.`;
+  return `<div class="empty-card drafting"><p class="preparing" role="status">${words}</p><div class="actions">${stepButtons()}</div></div>`;
+}
+
+/** A chat not given the skill Write spec or To tickets runs: which is missing, and going on without it. */
+function noSkillCard() {
+  const missing = state.grill.noSkill;
+  if (!missing) return "";
+  const step = missing.kind === "spec" ? "the spec" : "the tickets";
+  return `<section class="choice no-skill" aria-label="Skill missing">
+    <p>This chat wasn't given the <code>${escape(missing.skill)}</code> skill, so Workshop sent nothing. Add it to your library to use it in your next chat, or go on without it: Workshop asks for ${step} in its own words.</p>
+    <div class="actions"><button type="button" id="without-skill" class="primary">Go on without it</button><button type="button" id="dismiss-no-skill">Not now</button></div>
+  </section>`;
 }
 
 /** Write spec and To tickets, which ask the AI for a draft: on the summary's card, or with nothing open and no summary. */
@@ -2218,6 +2272,16 @@ $("view").addEventListener("click", (event) => {
   }
   if (target.id === "decided-sheet" || target.id === "close-decided") {
     state.grill = { ...state.grill, decidedOpen: target.id === "decided-sheet" };
+    return render();
+  }
+  if (target.id === "without-skill") {
+    const kind = state.grill.noSkill?.kind;
+    if (!kind || state.grill.posting) return;
+    return void askForDraft(kind, false);
+  }
+  if (target.id === "dismiss-no-skill") {
+    state.grill = { ...state.grill, noSkill: null };
+    state.said = "";
     return render();
   }
   if (target.id === "write-spec") return void askForDraft("spec");
