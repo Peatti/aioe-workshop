@@ -209,3 +209,52 @@ test("the cards the AI shows while its turn runs wait, and come up together as a
   assert.deepEqual(G.readGrilling(old).decided.map((each) => each.answer), ["In a file", "Celsius"]);
   assert.deepEqual(G.readGrilling(old).open, []);
 });
+
+const agent = (text) => ({ kind: "agent_message", text });
+const SUMMARY = {
+  agreed: [
+    { topic: "Tab", text: "A new tab, separate from Brews. Called Timer." },
+    { topic: "Sound", text: "A beep when the water boils." },
+  ],
+  assumed: ["There's no volume control beyond Off."],
+};
+const summaryMessage = (value) => `Here's where we landed.\n\n\`\`\`summary\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}\n\`\`\`\n\nSay if anything should change.`;
+
+test("the AI's summary is read from its latest ```summary block: a row per topic, and what it assumed", () => {
+  assert.equal(G.readSummary([]), null);
+  assert.equal(G.readSummary([agent("No summary here.")]), null);
+  const events = [choice("c1", storage), { kind: "turn_ended" }, agent(summaryMessage(SUMMARY)), { kind: "turn_ended" }];
+  assert.deepEqual(G.readSummary(events), { at: 2, ...SUMMARY });
+
+  // A new block replaces it; words alone in an agreed row, and blank ones, are read as they can be.
+  const changed = { agreed: [{ topic: "Tab", text: "Called Kettle." }, "Celsius only.", { topic: "", text: "" }], assumed: ["", "No sound"] };
+  const later = [...events, { kind: "user_message", text: "Call it Kettle", fromApp: "workshop" }, agent(summaryMessage(changed))];
+  assert.deepEqual(G.readSummary(later), { at: 5, agreed: [{ topic: "Tab", text: "Called Kettle." }, { topic: "", text: "Celsius only." }], assumed: ["No sound"] });
+});
+
+test("a summary block that can't be read is kept as its text, to show plainly", () => {
+  const broken = G.readSummary([agent(summaryMessage("{ agreed: [ Tab: a new tab"))]);
+  assert.equal(broken.at, 0);
+  assert.match(broken.error, /isn't JSON/);
+  assert.equal(broken.text, "{ agreed: [ Tab: a new tab");
+  assert.match(G.readSummary([agent(summaryMessage({ agreed: "all of it" }))]).error, /isn't one Workshop can read/);
+  assert.match(G.readSummary([agent(summaryMessage({ agreed: [], assumed: [] }))]).error, /empty/);
+  const open = G.readSummary([agent("Sum up:\n```summary\n{\"agreed\": [")]);
+  assert.match(open.error, /isn't closed/);
+  assert.equal(open.text, '{"agreed": [');
+});
+
+test("Wrap up asks for the summary now; a reply to it with no block and no question is shown plainly once its turn ends", () => {
+  assert.match(G.WRAP_UP_REQUEST, /```summary block holding JSON/);
+  assert.match(G.WRAP_UP_REQUEST, /"assumed"/);
+  const wrap = { kind: "user_message", text: G.WRAP_UP_REQUEST, fromApp: "workshop" };
+  const replied = [choice("c1", storage), { kind: "turn_ended" }, wrap, agent("We agreed on a file, and Celsius.")];
+  assert.equal(G.readSummary(replied), null);
+  assert.deepEqual(G.readSummary([...replied, { kind: "turn_ended" }]), { at: 3, error: "The AI answered Wrap up with no summary Workshop can read.", text: "We agreed on a file, and Celsius." });
+  // A reply that asks more questions first isn't a summary.
+  assert.equal(G.readSummary([...replied, choice("c2", units), { kind: "turn_ended" }]), null);
+  // A reply with a block is read as one; an earlier summary stands when the reply adds nothing.
+  assert.deepEqual(G.readSummary([wrap, agent(summaryMessage(SUMMARY)), { kind: "turn_ended" }]), { at: 1, ...SUMMARY });
+  const before = [agent(summaryMessage(SUMMARY)), { kind: "turn_ended" }, wrap, { kind: "turn_ended" }];
+  assert.deepEqual(G.readSummary(before), { at: 0, ...SUMMARY });
+});

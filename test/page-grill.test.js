@@ -1,7 +1,7 @@
 // Grilling in the apps test kit's fake host, with Workshop's own chat beside it (see fake-workshop.js): a Choice card
 // with its pick ticked and Accept, rounds of cards answered one after another and sent in one message, going back,
 // the user's own answer, Discuss, reopening a decision from the Decided list (a sheet on a phone), starting a grilling
-// chat in the project, and Write spec and Cut tickets publishing nothing until the user OKs the draft, then publishing
+// chat in the project, and Write spec and To tickets publishing nothing until the user OKs the draft, then publishing
 // and queuing the tickets in order. The fake host doesn't echo what the app sends, nor run turns: the tests send the
 // chat's `user_message` and `turn_ended` events as the engine would.
 
@@ -461,7 +461,7 @@ test("Cut tickets makes a draft of titles, blocked-by links and queue order; the
   const { host, frame, store } = await grilling({ events: [] });
   const { poll } = await kit();
   try {
-    await frame.getByRole("button", { name: "Cut tickets" }).click();
+    await frame.getByRole("button", { name: "To tickets" }).click();
     await poll(() => posts(host).length).toBe(1);
     assert.match(posts(host)[0], /```tickets block/);
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });

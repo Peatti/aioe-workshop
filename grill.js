@@ -1,6 +1,7 @@
 // Workshop's grilling logic, with no page and no host (ADR-0025, "Grilling" and "From grilling to tickets"): the Choice
 // cards a grilling chat's AI shows, which come to the app as chat events (apps spec `cards`), their answers and so the
-// Decided list, the messages the app sends into the chat, and the drafts of a spec and of tickets the AI writes in it.
+// Decided list, the messages the app sends into the chat, the summary the AI ends the grilling with, and the drafts of
+// a spec and of tickets the AI writes in it.
 // A classic script: the page loads it as `window.WorkshopGrill`, and the tests `require` it.
 //
 // What was asked and decided is read again from the chat's events each time, never kept (the drafts are kept in the
@@ -211,6 +212,75 @@
     return `The user OK'd the tickets, and Workshop published them as ${numbers.map((n) => `#${n}`).join(", ")}, queued in that order.`;
   }
 
+  /** Wrap up's message: the AI is asked to summarise now, in one ```summary block. */
+  const WRAP_UP_REQUEST =
+    'Wrap up now: summarise what we agreed, for me to check in Workshop, in one ```summary block holding JSON, { "agreed": [{ "topic", "text" }], "assumed": ["..."] }, with a short line around it. Put anything you settled without asking me in "assumed". If something must still be asked first, ask it as Choice cards, then summarise.';
+
+  // ---- The summary.
+
+  /**
+   * A summary from a ```summary block: `{ agreed, assumed }`, `agreed` each `{ topic, text }`, `assumed` each in words.
+   * Throws, in words, when the block isn't one.
+   */
+  function readSummaryBlock(block) {
+    let value;
+    try {
+      value = JSON.parse(block);
+    } catch {
+      throw new Error("The AI's summary isn't JSON Workshop can read.");
+    }
+    const summary = record(value);
+    if (!summary || (summary.agreed !== undefined && !Array.isArray(summary.agreed)) || (summary.assumed !== undefined && !Array.isArray(summary.assumed))) {
+      throw new Error("The AI's summary isn't one Workshop can read.");
+    }
+    const agreed = (summary.agreed ?? []).flatMap((each) => {
+      if (typeof each === "string") return each.trim() ? [{ topic: "", text: each.trim() }] : [];
+      const row = { topic: text(record(each)?.topic).trim(), text: text(record(each)?.text).trim() };
+      return row.topic || row.text ? [row] : [];
+    });
+    const assumed = (summary.assumed ?? []).flatMap((each) => (text(each).trim() ? [text(each).trim()] : []));
+    if (agreed.length === 0 && assumed.length === 0) throw new Error("The AI's summary is empty.");
+    return { agreed, assumed };
+  }
+
+  /**
+   * The summary to show at the end of grilling, from the chat's events, or `null`: the latest ```summary block the AI
+   * wrote, `{ at, agreed, assumed }`, or, when it can't be read, `{ at, error, text }`, the block's text to show plainly.
+   * When the AI answered Wrap up with no block and no question, its reply is shown plainly the same way, once its turn
+   * has ended: the user is never left with nothing.
+   */
+  function readSummary(events) {
+    const list = Array.isArray(events) ? events : [];
+    let found = null;
+    let wrapUp = null;
+    list.forEach((event, at) => {
+      if (event?.kind === "user_message" && event.fromApp && text(event.text) === WRAP_UP_REQUEST) wrapUp = { at, reply: [], cards: false, ended: false };
+      else if (wrapUp && !wrapUp.ended) {
+        if (event?.kind === "agent_message") wrapUp.reply.push({ at, text: text(event.text).trim() });
+        else if (event?.kind === "card_shown") wrapUp.cards = true;
+        else if (event?.kind === "turn_ended" || event?.kind === "turn_failed") wrapUp.ended = true;
+      }
+      if (event?.kind !== "agent_message") return;
+      const block = fenced(event.text, "summary");
+      if (block === null) {
+        // A block never closed can't be read, but is still shown.
+        const open = /```summary[ \t]*\r?\n([\s\S]*)$/.exec(text(event.text));
+        if (open) found = { at, error: "The AI's summary block isn't closed.", text: open[1].trim() };
+        return;
+      }
+      try {
+        found = { at, ...readSummaryBlock(block) };
+      } catch (error) {
+        found = { at, error: error.message, text: block.trim() };
+      }
+    });
+    if (wrapUp && wrapUp.ended && !wrapUp.cards && (found === null || found.at < wrapUp.at)) {
+      const said = wrapUp.reply.filter((each) => each.text !== "");
+      if (said.length > 0) return { at: said.at(-1).at, error: "The AI answered Wrap up with no summary Workshop can read.", text: said.map((each) => each.text).join("\n\n") };
+    }
+    return found;
+  }
+
   // ---- Drafts.
 
   /** The text of the last fenced block of `kind` (```spec, ```tickets) in an agent's message, or `null`. */
@@ -365,6 +435,8 @@
     SPEC_REQUEST,
     ticketsRequest,
     publishedContext,
+    WRAP_UP_REQUEST,
+    readSummary,
     draftOf,
     blockedByText,
     readBlockedByText,

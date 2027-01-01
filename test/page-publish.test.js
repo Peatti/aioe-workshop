@@ -107,7 +107,7 @@ test("published tickets survive a reload: reopened, they show as published and q
   const { host, frame, store } = await grilling();
   const { poll } = await kit();
   try {
-    await frame.getByRole("button", { name: "Cut tickets" }).click();
+    await frame.getByRole("button", { name: "To tickets" }).click();
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });
     const draft = frame.getByRole("dialog", { name: "Tickets draft" });
     await draft.getByRole("button", { name: "OK, publish and queue" }).click();
@@ -140,7 +140,7 @@ test("published tickets survive a reload: reopened, they show as published and q
 
     // New tickets from the AI ask first; they update those, in order, and nothing is made again.
     await draft.getByRole("button", { name: "Close" }).click();
-    await frame.getByRole("button", { name: "Cut tickets" }).click();
+    await frame.getByRole("button", { name: "To tickets" }).click();
     await host.sendChatEvent({ kind: "agent_message", text: tickets([{ title: "Keep boil times in one file", body: "A file of times.", blockedBy: [] }]) });
     const ask = frame.getByRole("dialog", { name: "New tickets draft" });
     await ask.getByText("#7, #8, #9, #10 are published already.").waitFor();
@@ -162,7 +162,7 @@ test("publishing tickets cut off part-way carries on after a reload from where i
   store.createsLeft = 1;
   const { host, frame } = await grilling({ store });
   try {
-    await frame.getByRole("button", { name: "Cut tickets" }).click();
+    await frame.getByRole("button", { name: "To tickets" }).click();
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });
     const draft = frame.getByRole("dialog", { name: "Tickets draft" });
     await draft.getByRole("button", { name: "OK, publish and queue" }).click();
