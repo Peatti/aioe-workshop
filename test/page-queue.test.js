@@ -1,6 +1,6 @@
 // The Queue column and Runs in the apps test kit's fake host, over a fake engine's queue, runs and run tasks (see
 // fake-workshop.js): dragging a ticket in, reordering, Undo, a ticket an agent added marked until seen and undone, the
-// no-check warning, Run now and the live run's progress, the clock's schedule, and a past run's details.
+// no-check warning, Run now and the live run's progress, the clock's schedule, and a past run's page, its Run finished card.
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
@@ -227,7 +227,7 @@ test("the clock sets the project's run task, and changes it", options, async () 
   }
 });
 
-test("Runs lists past runs, and one opens to its tickets, why, cost, check time and flaky tests", options, async () => {
+test("Runs lists past runs, and one opens to its Run finished card, with its check time, slowest checks and flaky tests", options, async () => {
   const store = madeUpStore();
   const tickets = [
     { issue: 2, title: "Switch it on", sessionId: "s-ticket-2", branch: "issue-2-switch-it-on", budget: 15, model: null, effort: null, status: "pushed", reason: null, stack: [], cost: 2.5, checks: 1, checkSeconds: 40, startedAt: "2026-12-29T01:00:00.000Z", endedAt: "2026-12-29T01:20:00.000Z" },
@@ -272,20 +272,21 @@ test("Runs lists past runs, and one opens to its tickets, why, cost, check time 
     await panel.locator(".flaky", { hasText: "kettle boils on time" }).waitFor();
 
     await past.first().getByRole("button").click();
-    await panel.getByRole("heading", { name: "Held back" }).waitFor();
-    const section = (title) => panel.locator(`h3:text-is("${title}") + ul`);
-    assert.match(await section("Merged").innerText(), /#2 Switch it on/);
-    assert.match(await section("Held back").innerText(), /#3 Wait for the click[\s\S]*It broke the full check: kettle\.test\.js/);
-    assert.match(await section("Failed").innerText(), /#4 Pour into the cup[\s\S]*The same failure came back twice\./);
-    assert.equal(await panel.locator(".facts dd").nth(1).innerText(), "$12.50");
+    const card = panel.getByRole("group", { name: "Run finished" });
+    await card.getByRole("heading", { name: "Run finished: 1 of 3 tickets done, 1 failed, 1 held back, pushed to GitHub" }).waitFor();
+    assert.match(await card.locator(".did").innerText(), /#2 Switch it on/);
+    const todo = await card.locator(".todo li").allInnerTexts();
+    assert.match(todo[0], /#3 Wait for the click was held back: It broke the full check: kettle\.test\.js/);
+    assert.match(todo[1], /#4 Pour into the cup failed: The same failure came back twice\./);
+    assert.equal(await card.locator(".spent").innerText(), "$12.50");
     assert.equal(await panel.locator(".check-time").innerText(), "6m 05s of checks, 12% of the run");
     assert.deepEqual(await panel.locator(".slowest li code").allTextContents(), ["npm run check", "npm run check:quick"]);
     await panel.getByRole("heading", { name: "Flaky tests in this run" }).waitFor();
 
     // A ticket opens its session.
-    await section("Failed").getByRole("button", { name: "#4 Pour into the cup" }).click();
-    await host.waitForMessage((each) => each.from === "app" && each.message?.method === "aioe/chats.show" && each.message.params?.chat === "s-ticket-4");
-    await frame.locator("#said", { hasText: "s-ticket-4" }).waitFor();
+    await card.getByRole("button", { name: "#2 Switch it on" }).click();
+    await host.waitForMessage((each) => each.from === "app" && each.message?.method === "aioe/chats.show" && each.message.params?.chat === "s-ticket-2");
+    await frame.locator("#said", { hasText: "s-ticket-2" }).waitFor();
   } finally {
     await finish(host);
   }

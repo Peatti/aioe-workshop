@@ -1,6 +1,6 @@
 # Workshop's data
 
-Workshop keeps its grillings in one brain branch, `workshop`: what it would lose when it closes. Its issues are on GitHub, and its projects, queues and runs are the engine's. What a grilling asked and decided is read from the chat each time, so it isn't kept here; only the answers to a round not sent yet are.
+Workshop keeps its grillings, and what you have seen of finished runs, in one brain branch, `workshop`: what it would lose when it closes. Its issues are on GitHub, and its projects, queues and runs are the engine's. What a grilling asked and decided is read from the chat each time, so it isn't kept here; only the answers to a round not sent yet are.
 
 ## `workshop/grilling/<chat>`
 
@@ -58,5 +58,32 @@ Every part may be missing; Workshop reads what it can and leaves out what it can
 ## `workshop/ideas/<project>`
 
 What the user typed for a project on the Grilling page before pressing Start grilling, at `workshop/ideas/<project>`, `<project>` the project's name made a path part as above. The note's text below its front matter and `# ` heading is the idea. Workshop writes the whole note as the user types, and empties it once the chat has started (the chat's note keeps the idea).
+
+## `workshop/runs/<project>`
+
+What the user has seen of a project's finished runs, for the Run finished card, at `workshop/runs/<project>`, `<project>` the project's name made a path part as above. Workshop makes it at the first Dismiss or step done, and writes it again after each, with what another device wrote since. A note looks like this:
+
+````markdown
+---
+title: "Finished runs of kettle"
+---
+# Finished runs of kettle
+
+Workshop's record of the Run finished card for this project: dismissed up to when, and the steps of What to do now done. Workshop writes only the block below; `DATA.md` in Workshop's package says what it holds.
+
+```workshop-runs
+{
+  "dismissed": "2027-01-01T01:27:00.000Z",
+  "done": { "run-9": ["tests", "close-10"] }
+}
+```
+````
+
+| Part | Meaning |
+|------|---------|
+| `dismissed` | The latest end (`endedAt`, ISO 8601) of the runs the card showed when the user pressed Dismiss. The card shows only runs that ended after it. Of two devices' notes, the later stands. |
+| `done` | By run ID, the steps of What to do now the user has done, ticked off in place: `tests` (See which), `issue-<n>` (a ticket that failed or was held back, its issue opened), `push` (Try again pressed: once pushed, ticked), `app` (Update pressed: once the engine says no update waits, ticked, with Open) and `close-<n>` (the spec closed). |
+
+Every part may be missing, and a block that isn't JSON reads as nothing dismissed. Workshop keeps as they are anything else in the note, and parts of the block it doesn't know.
 
 Workshop never deletes a note. Notes in `workshop` it doesn't know are left alone.

@@ -6,7 +6,8 @@
 // it (with the text published), and the drafts of the spec and the tickets as the user left them: their edits, the
 // issues each ticket was published as, the blocked-by links made and the tickets queued; and the answers given to a
 // round of questions and not sent yet. The idea typed before Start grilling, before there is a chat, is kept per project
-// in `workshop/ideas/<project>`.
+// in `workshop/ideas/<project>`. And per project, `workshop/runs/<project>`: the Run finished card dismissed up to when,
+// and the steps of its What to do now the user has done.
 (function (root, make) {
   if (typeof module === "object" && module.exports) module.exports = make();
   else root.WorkshopKeep = make();
@@ -35,6 +36,9 @@
 
   /** The note holding the idea typed for a project before Start grilling. */
   const ideaPath = (project) => `${BRANCH}/ideas/${segment(project)}`;
+
+  /** The note holding a project's finished runs as the user has seen them: dismissed up to when, and the steps done. */
+  const runsPath = (project) => `${BRANCH}/runs/${segment(project)}`;
 
   /** An issue's address on GitHub. */
   const issueUrl = (repo, number) => `https://github.com/${repo}/issues/${number}`;
@@ -232,12 +236,71 @@
     }).concat(draft.tickets.slice(tickets.length).filter((ticket) => draft.published[ticket.key]));
   }
 
+  // ---- A project's finished runs: `workshop/runs/<project>`.
+
+  /** The fenced block of a project's runs note. */
+  const RUNS_BLOCK = "workshop-runs";
+  const runsPattern = () => new RegExp("```" + RUNS_BLOCK + "[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n?```");
+  const isTime = (value) => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+  /**
+   * A project's runs record, read leniently: `{ dismissed, done }`, `dismissed` the latest end of a run the user
+   * dismissed the card for (ISO 8601) or `null`, and `done` by run ID the keys of the steps they did.
+   */
+  function runsRecordOf(value) {
+    const kept = record(value) ?? {};
+    const done = {};
+    for (const [runId, keys] of Object.entries(record(kept.done) ?? {})) {
+      const read = (Array.isArray(keys) ? keys : []).filter((key) => typeof key === "string" && key !== "");
+      if (runId !== "" && read.length) done[runId] = [...new Set(read)];
+    }
+    return { dismissed: isTime(kept.dismissed) ? kept.dismissed : null, done };
+  }
+
+  /** A project's runs record from its note; an empty one when it can't be read. */
+  function readRunsNote(content) {
+    const found = runsPattern().exec(text(content));
+    try {
+      return runsRecordOf(found ? JSON.parse(found[1]) : null);
+    } catch {
+      return runsRecordOf(null);
+    }
+  }
+
+  /**
+   * Two runs records as one, as another device may have written the note since: dismissed up to the later, and every
+   * step done in either.
+   */
+  function mergeRuns(a, b) {
+    const [one, two] = [runsRecordOf(a), runsRecordOf(b)];
+    const dismissed = one.dismissed && two.dismissed ? (Date.parse(two.dismissed) > Date.parse(one.dismissed) ? two.dismissed : one.dismissed) : one.dismissed ?? two.dismissed;
+    const done = { ...one.done };
+    for (const [runId, keys] of Object.entries(two.done)) done[runId] = [...new Set([...(done[runId] ?? []), ...keys])];
+    return { dismissed, done };
+  }
+
+  /** A project's runs note with `kept` in its block, the rest of the note, and parts of the block it doesn't know, kept. */
+  function runsNote(kept, previous, project) {
+    const before = text(previous);
+    const found = runsPattern().exec(before);
+    let raw = {};
+    try {
+      raw = record(found ? JSON.parse(found[1]) : null) ?? {};
+    } catch {}
+    const block = "```" + RUNS_BLOCK + "\n" + JSON.stringify({ ...raw, ...runsRecordOf(kept) }, null, 2) + "\n```";
+    if (found) return before.replace(runsPattern(), () => block);
+    if (before.trim() !== "") return `${before.replace(/\s*$/, "")}\n\n${block}\n`;
+    const title = `Finished runs of ${text(project)}`;
+    return `---\ntitle: ${JSON.stringify(title)}\n---\n# ${title}\n\nWorkshop's record of the Run finished card for this project: dismissed up to when, and the steps of What to do now done. Workshop writes only the block below; \`DATA.md\` in Workshop's package says what it holds.\n\n${block}\n`;
+  }
+
   return {
     BRANCH,
     BLOCK,
     segment,
     chatPath,
     ideaPath,
+    runsPath,
     issueUrl,
     recordOf,
     readGrillingNote,
@@ -250,5 +313,9 @@
     ticketWork,
     newKey,
     ticketsUpdatedFrom,
+    RUNS_BLOCK,
+    readRunsNote,
+    mergeRuns,
+    runsNote,
   };
 });

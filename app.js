@@ -14,6 +14,13 @@
 // run's box shows its ticket and what it is doing (`doing`), its plan unfolding on a tap, and Open chat (S33).
 // A run starts only from the user's press of Run now (A20).
 //
+// When a run ends, the Run finished card (finished.js) sits at the top of the Queue until the user dismisses it: what
+// the run did (each merged ticket's `did`, tests, time, cost, the commit) and what to do now, in order: Try again for a
+// push that failed (`aioe/projects.retryPush`, apps spec 0.14), the tickets that failed or were held back, the tests
+// skipped, the project's app to update (`aioe/projects.showApp`, 0.15) and the specs to close. Dismissing it, and the
+// steps done, are kept in the brain (`workshop/runs/<project>`), so every device shows the same. A finished run opened
+// from its notification (`aioe/notifications/run-opened`, A22), or under Runs, shows the same card.
+//
 // Grilling (ADR-0025): a grilling chat is a project chat of the app's own, started from the Grilling page with
 // `ui/message` naming the project (`_meta["aioe/project"]`, S31), its Choice cards coming to the app as chat events
 // (`cards`). The AI asks in rounds: every question it can ask now, in one turn, while the page says it is preparing
@@ -42,6 +49,7 @@
 const B = window.WorkshopBoard;
 const G = window.WorkshopGrill;
 const K = window.WorkshopKeep;
+const F = window.WorkshopFinished;
 
 /** How long Undo stays after a move. */
 const UNDO_MS = 6000;
@@ -98,6 +106,8 @@ const state = {
   schedule: { task: null, error: null },
   /** The clock's form, while open: `{ time, days, on, busy, error }`. */
   clock: null,
+  /** The Run finished card: see `freshFinished`. */
+  finished: null,
   /** Whether the Runs panel is open, and the run opened in it (`aioe/projects.run`). */
   runsOpen: false,
   runOpened: null,
@@ -137,6 +147,18 @@ function freshGrill(idea = "") {
   return { idea, sent: {}, held: {}, roundCard: null, sendAfterTurn: false, reopened: null, choice: null, decidedOpen: false, asked: { spec: null, tickets: null }, noSkill: null, draft: null, kept: {}, spec: null, ask: null, project: null, startedWith: "", posting: false, change: "" };
 }
 state.grill = freshGrill();
+
+/**
+ * The Run finished card's state for the project picked: whether its note was read yet (`noteRead`: no card before, so
+ * a card dismissed elsewhere never flashes up); the latest end dismissed (`dismissed`) and, by run ID, the keys of the
+ * steps done (`done`), as kept in `workshop/runs/<project>`; each run read whole for it, by run ID (`{ key, run, error }`,
+ * `key` as `F.readKey` gave it when read); the runs whose push the user tried again, still going (`retrying`) or at all
+ * (`retried`); the runs whose skipped tests are shown (`which`); and the buttons whose press is on its way (`busy`).
+ */
+function freshFinished() {
+  return { noteRead: false, dismissed: null, done: {}, runs: {}, retrying: new Set(), retried: new Set(), which: new Set(), busy: new Set() };
+}
+state.finished = freshFinished();
 
 // ---- The host protocol.
 
@@ -189,6 +211,7 @@ window.addEventListener("message", (event) => {
   if (message.method === "aioe/notifications/projects-changed") void listProjects();
   if (message.method === "aioe/notifications/queue-changed" && message.params?.project === state.project) void loadQueue();
   if (message.method === "aioe/notifications/run-progress") runProgress(message.params ?? {});
+  if (message.method === "aioe/notifications/run-opened") void showOpenedRun(message.params ?? {});
 });
 
 function applyContext(context) {
@@ -235,6 +258,10 @@ function needTools(...tools) {
 
 // ---- Projects.
 
+/** Whether the projects have been listed once; and a finished run to show once they are (`run-opened` before then). */
+let projectsListed = false;
+let openWanted = null;
+
 async function listProjects() {
   try {
     const { projects } = await request("aioe/projects.list", {});
@@ -243,9 +270,14 @@ async function listProjects() {
   } catch (error) {
     state.projectsError = why(error, "list your projects");
   }
+  projectsListed = true;
+  const wanted = openWanted;
+  openWanted = null;
+  if (wanted && state.projects.some((project) => project.name === wanted.project)) return showOpenedRun(wanted);
   const still = state.projects.some((project) => project.name === state.project);
   if (!still) await pick(state.projects[0]?.name ?? null);
   else refresh();
+  if (wanted) noProjectFor(wanted);
 }
 
 async function pick(name) {
@@ -267,10 +299,11 @@ async function pick(name) {
   state.runOpened = null;
   state.liveWhole = null;
   state.unfolded = new Set();
+  state.finished = freshFinished();
   render();
   const columns = document.querySelector(".columns");
   if (columns) columns.scrollLeft = 0;
-  if (name !== null) await Promise.all([loadBoard(), loadQueue(), loadRuns(), loadSchedule(), loadIdea(name)]);
+  if (name !== null) await Promise.all([loadBoard(), loadQueue(), loadRuns(), loadSchedule(), loadIdea(name), loadFinishedNote()]);
 }
 
 const currentProject = () => state.projects.find((project) => project.name === state.project) ?? null;
@@ -718,6 +751,7 @@ async function loadRuns() {
     // moved on, or finished.
     state.runs = { ...state.runs, list: read, flaky: list(flaky), error: null, step: B.stepStill(state.runs.step, read) };
     void loadLive();
+    void loadFinishedRun();
   } catch (error) {
     if (state.project !== project) return;
     state.runs = { ...state.runs, error: why(error, `read ${project}'s runs`) };
@@ -797,6 +831,7 @@ function runProgress({ run, step }) {
   if (step?.step === "ticket_picked" && typeof step.sessionId === "string") pickedChats.set(`${run.runId} ${step.issue}`, step.sessionId);
   if (state.runOpened?.runId === run.runId) void openRun(run.runId);
   if (step?.step !== "doing" || liveNeedsRead(run)) void loadLive();
+  if (step?.step !== "doing") void loadFinishedRun();
   refresh();
 }
 
@@ -908,7 +943,180 @@ async function readProjectAgain() {
   await listProjects();
   // A project gone, or a first one added, is picked afresh, and read whole.
   if (project === null || state.project !== project) return;
-  await Promise.all([loadBoard({ again: true }), loadQueue(), loadRuns(), loadSchedule(), state.runOpened ? openRun(state.runOpened.runId) : null]);
+  await Promise.all([loadBoard({ again: true }), loadQueue(), loadRuns(), loadSchedule(), loadFinishedNote(), state.runOpened ? openRun(state.runOpened.runId) : null]);
+}
+
+// ---- The Run finished card (finished.js): what a run did, and what to do now.
+
+/**
+ * Reads the project's runs note: the card dismissed up to when, on any device, and the steps done. Until it is read
+ * there is no card; a note that can't be read (its branch not granted) leaves every finished run to show.
+ */
+async function loadFinishedNote() {
+  const project = state.project;
+  if (project === null) return;
+  const content = await readNote(K.runsPath(project));
+  if (state.project !== project) return;
+  const kept = K.mergeRuns(K.readRunsNote(content), { dismissed: state.finished.dismissed, done: state.finished.done });
+  state.finished = { ...state.finished, noteRead: true, dismissed: kept.dismissed, done: kept.done };
+  void loadFinishedRun();
+  refresh();
+}
+
+/** The runs the card shows now: the newest, and the rest. */
+const finishedShown = () => F.toShow(state.runs.list, state.finished.dismissed, state.finished.retrying);
+
+/** The run being read whole for the card, by its read key, so the same is never read twice at once. */
+let finishedReading = null;
+
+/** Reads the card's newest run whole, for its tickets and facts, when it hasn't been read as it now is. */
+async function loadFinishedRun() {
+  if (!state.finished.noteRead) return;
+  const { newest } = finishedShown();
+  if (!newest) return;
+  const key = F.readKey(newest);
+  const have = state.finished.runs[newest.runId];
+  if (have?.key === key || finishedReading === key) return;
+  finishedReading = key;
+  const project = state.project;
+  const finished = state.finished;
+  try {
+    const { run } = await request("aioe/projects.run", { runId: newest.runId });
+    if (state.project === project && state.finished === finished) finished.runs[newest.runId] = { key, run, error: null };
+  } catch (error) {
+    if (state.project === project && state.finished === finished) finished.runs[newest.runId] = { key, run: have?.run ?? null, error: why(error, "read what the run did") };
+  } finally {
+    if (finishedReading === key) finishedReading = null;
+  }
+  refresh();
+}
+
+/** The steps of a run the user has done, as kept. */
+const doneOf = (runId) => new Set(state.finished.done[runId] ?? []);
+
+/** Keeps the project's runs note: dismissed up to when, and the steps done, with what another device kept since. */
+function keepFinished() {
+  const project = state.project;
+  if (project === null) return Promise.resolve(false);
+  const kept = { dismissed: state.finished.dismissed, done: state.finished.done };
+  return writeNote(K.runsPath(project), (previous) => K.runsNote(K.mergeRuns(K.readRunsNote(previous), kept), previous, project));
+}
+
+/** A step of What to do now done: ticked off in place, and kept. */
+function markDone(runId, key) {
+  const done = doneOf(runId);
+  if (done.has(key)) return;
+  state.finished.done = { ...state.finished.done, [runId]: [...done, key] };
+  render();
+  void keepFinished();
+}
+
+/** Dismiss: the card goes, for every run it shows, until another run ends; kept on every device, or until a reload. */
+async function dismissFinished() {
+  const { newest, rest } = finishedShown();
+  const latest = F.latestEnd([newest, ...rest]);
+  if (latest === null) return;
+  const project = state.project;
+  state.finished.dismissed = F.later(state.finished.dismissed, latest);
+  render();
+  const kept = await keepFinished();
+  if (!kept && state.project === project) {
+    state.said = "Dismissed until Workshop reloads, as it couldn't keep that in the brain.";
+    render();
+  }
+}
+
+/** Try again, for a run whose push failed: the user's press, and only that (A20). */
+async function retryPush(runId) {
+  const project = state.project;
+  if (state.finished.busy.has(`retry ${runId}`)) return;
+  state.finished.busy.add(`retry ${runId}`);
+  state.said = "";
+  render();
+  try {
+    const { run } = await request("aioe/projects.retryPush", { runId });
+    if (state.project !== project) return;
+    state.finished.retrying.add(runId);
+    state.finished.retried.add(runId);
+    markDone(runId, "push");
+    const { tickets, fullCheck, flaky, parentsDone, parentsUnread, ...summary } = run;
+    const listed = state.runs.list.some((each) => each.runId === runId);
+    state.runs = { ...state.runs, list: listed ? state.runs.list.map((each) => (each.runId === runId ? summary : each)) : [summary, ...state.runs.list] };
+    if (state.runOpened?.runId === runId) void openRun(runId);
+    void loadLive();
+    void loadFinishedRun();
+    state.said = "Trying the push again.";
+  } catch (error) {
+    if (state.project === project) state.said = why(error, "try the push again");
+  } finally {
+    if (state.project === project) state.finished.busy.delete(`retry ${runId}`);
+  }
+  render();
+}
+
+/** Close it: a spec whose tickets are all done, closed on GitHub on the user's press. Nothing closes it by itself. */
+async function closeSpec(runId, number) {
+  const project = currentProject();
+  const busyKey = `close ${runId} ${number}`;
+  if (!project || state.finished.busy.has(busyKey)) return;
+  state.finished.busy.add(busyKey);
+  render();
+  try {
+    needTools("issue_write");
+    await github("issue_write", { method: "update", ...B.where(project.repo), issue_number: number, state: "closed", state_reason: "completed" });
+    if (state.project !== project.name) return;
+    state.said = `Closed #${number}.`;
+    markDone(runId, `close-${number}`);
+  } catch (error) {
+    if (state.project === project.name) state.said = why(error, `close #${number}`);
+  } finally {
+    state.finished.busy.delete(busyKey);
+  }
+  render();
+}
+
+/**
+ * The project's app, open or at its details where Update is (apps spec 0.15, S35): the user's press, and only that
+ * (A22). An Ometto that can't show it gets the app named, to open from the apps page.
+ */
+async function showProjectApp(at) {
+  const app = currentProject()?.app;
+  if (!app?.name) return;
+  const title = app.title || app.name;
+  try {
+    await request("aioe/projects.showApp", { app: app.name, at });
+    state.said = at === "details" ? `${title}'s details are open: press Update there.` : `${title} is open.`;
+  } catch (error) {
+    state.said = ["not_found", "not_granted", "-32601"].includes(error?.code)
+      ? `This Ometto can't show ${title} from Workshop. Open it from your apps${at === "details" ? ", and press Update in its details" : ""}.`
+      : why(error, `show ${title}`);
+  }
+  render();
+}
+
+/**
+ * A finished run the user opened from its notification or While you were away (apps spec 0.15, A22): its project
+ * picked, and the run shown under Runs, with its Run finished card.
+ */
+async function showOpenedRun({ runId, project }) {
+  if (typeof runId !== "string" || typeof project !== "string") return;
+  if (!projectsListed) {
+    openWanted = { runId, project };
+    return;
+  }
+  if (!state.projects.some((each) => each.name === project)) return noProjectFor({ project });
+  state.view = "issues";
+  state.opened = null;
+  state.adding = null;
+  const picking = state.project !== project ? pick(project) : null;
+  state.runsOpen = true;
+  void openRun(runId);
+  await picking;
+}
+
+function noProjectFor({ project }) {
+  state.said = `Workshop can't show that run: ${project} isn't one of your projects any more.`;
+  render();
 }
 
 function openClock() {
@@ -1889,6 +2097,7 @@ function queueTop() {
       </div>`
     : "";
   return `<div class="queue-top">
+    ${finishedTop()}
     <div class="actions">
       <button type="button" id="run-now"${live || state.starting ? " disabled" : ""}>${state.starting ? "Starting…" : "Run now"}</button>
       <button type="button" id="clock" aria-label="Schedule: ${escape(B.scheduleText(task))}" title="Set when the queue runs"><span aria-hidden="true">⏰</span> <span class="schedule">${escape(B.scheduleText(task))}</span></button>
@@ -1942,6 +2151,98 @@ function liveRunBox(run) {
     </div>
   </div>
   <p class="quiet carries">Carries on if you close Workshop.</p>`;
+}
+
+/**
+ * The Run finished card at the top of the Queue: the newest run finished since the user dismissed it, in full, and the
+ * rest one line each, each opening its run. Nothing until the note saying what was dismissed has been read.
+ */
+function finishedTop() {
+  if (!state.finished.noteRead) return "";
+  const { newest, rest } = finishedShown();
+  if (!newest) return "";
+  const read = state.finished.runs[newest.runId];
+  // The summary is newer than the run read whole; the whole has the tickets and facts.
+  const run = read?.run ? { ...read.run, ...newest } : newest;
+  const more = rest.length
+    ? `<ul class="finished-more" aria-label="Also finished">${rest.map((each) => `<li><button type="button" class="open" data-run-card="${escape(each.runId)}"><b>${escape(F.heading(each))}</b> <span class="quiet">${escape(when(each.endedAt))}</span></button></li>`).join("")}</ul>`
+    : "";
+  return runCard(run, { top: true, reading: !read, error: read?.error ?? null, more });
+}
+
+/**
+ * A finished run's card: its heading, plainly different as it came out; how long and what it cost; What it did, a line
+ * for each ticket merged, tapped to open its chat, with the tests and the commit; and What to do now, only what applies,
+ * in order, done steps ticked off in place, or "Nothing needs you." `top` is the Queue's, with Dismiss.
+ */
+function runCard(run, { top = false, reading = false, error = null, more = "" } = {}) {
+  const how = F.outcome(run);
+  const spent = [F.took(run), run.cost !== null && run.cost !== undefined ? B.money(run.cost) : ""].filter(Boolean).join(" · ");
+  const did = F.didLines(run);
+  const tests = F.hasEnded(run) ? F.testsOf(run) : null;
+  const project = state.projects.find((each) => each.name === run.project) ?? null;
+  const steps = F.steps(run, { app: project?.app ?? null, done: doneOf(run.runId), retried: state.finished.retried.has(run.runId) });
+  const nothingWhy = how === "nothing" && run.end?.reason ? `<p class="why">${escape(run.end.reason)}</p>` : "";
+  // Only the summary so far: its tickets and facts are still being read, or couldn't be (said above).
+  const unread = !Array.isArray(run.tickets);
+  const whatItDid = unread
+    ? reading ? `<p class="quiet">Reading what it did…</p>` : ""
+    : did.length === 0
+      ? `<p class="quiet">No ticket merged.</p>`
+      : `<ul class="did">${did
+          .map((line) => `<li>${line.sessionId ? `<button type="button" class="open" data-session="${escape(line.sessionId)}" data-issue="${line.issue}"><span class="number">#${line.issue}</span> ${escape(line.text)}</button>` : `<span><span class="number">#${line.issue}</span> ${escape(line.text)}</span>`}${top ? "" : ticketPlan(run, line.ticket)}</li>`)
+          .join("")}</ul>`;
+  const facts = [
+    tests ? `<span class="tests">Tests: ${tests.passed} passed, ${tests.skipped} skipped${tests.failed ? `, ${tests.failed} failed` : ""}</span>` : "",
+    run.pushedUrl ? `<a href="${escape(run.pushedUrl)}" data-link="${escape(run.pushedUrl)}" target="_blank" rel="noopener" class="commit">See the commit</a>` : "",
+  ].filter(Boolean);
+  const todo = unread ? "" : steps.length === 0 ? `<p class="nothing">Nothing needs you.</p>` : `<ol class="todo">${steps.map((step) => stepItem(run, project, step)).join("")}</ol>`;
+  return `<section class="finished ${how}" role="group" aria-label="Run finished">
+    <div class="finished-head"><h3>${escape(F.heading(run))}</h3>${top && F.hasEnded(run) ? `<button type="button" id="dismiss-finished">Dismiss</button>` : ""}</div>
+    ${spent ? `<p class="quiet spent">${escape(spent)}</p>` : ""}
+    ${nothingWhy}
+    ${error ? `<p class="message">${escape(error)}</p>` : ""}
+    <h4>What it did</h4>
+    ${whatItDid}
+    ${facts.length ? `<p class="did-facts">${facts.join(" · ")}</p>` : ""}
+    <h4>What to do now</h4>
+    ${todo}
+    ${run.parentsUnread ? `<p class="quiet">Workshop can't tell whether a spec is done: ${escape(run.parentsUnread)}</p>` : ""}
+    ${more}
+  </section>`;
+}
+
+/** One step of What to do now: its words, why, and its button; ticked off once done. */
+function stepItem(run, project, step) {
+  const id = escape(run.runId);
+  const busy = (key) => (state.finished.busy.has(key) ? " disabled" : "");
+  const repo = project?.repo ?? state.board.repo;
+  let words = escape(step.text);
+  let action = "";
+  let below = "";
+  if (step.action === "retry") action = `<button type="button" data-retry="${id}"${busy(`retry ${run.runId}`)}>${state.finished.busy.has(`retry ${run.runId}`) ? "Trying…" : "Try again"}</button>`;
+  if (step.action === "issue") {
+    words = `<span class="number">#${step.issue}</span> ${escape(step.title)} ${escape(step.text)}`;
+    if (repo) {
+      const url = K.issueUrl(repo, step.issue);
+      action = `<a href="${escape(url)}" data-link="${escape(url)}" data-step-done="${escape(step.key)}" data-run-id="${id}" target="_blank" rel="noopener">Open the issue</a>`;
+    }
+  }
+  if (step.action === "which") {
+    const open = state.finished.which.has(run.runId);
+    action = `<button type="button" data-which="${id}" aria-expanded="${open}">See which</button>`;
+    if (open) {
+      const lines = F.skippedLines(run.fullCheck?.output);
+      below = lines.length ? `<pre class="skipped">${escape(lines.join("\n"))}</pre>` : `<p class="quiet">The check's output doesn't name them. Run the full check to see which.</p>`;
+    }
+  }
+  if (step.action === "update") action = `<button type="button" data-show-app="details" data-run-id="${id}">Update</button>`;
+  if (step.action === "open") action = `<button type="button" data-show-app="open">Open</button>`;
+  if (step.action === "close") {
+    if (repo) words = `Close the spec, ${issueLink(repo, step.issue)}${step.title ? ` <span class="quiet">${escape(step.title)}</span>` : ""}, as all its tickets are done`;
+    action = step.done ? "" : `<button type="button" data-close-spec="${step.issue}" data-run-id="${id}"${busy(`close ${run.runId} ${step.issue}`)}>Close it</button>`;
+  }
+  return `<li class="todo-step${step.done ? " done" : ""}${step.going ? " going" : ""}" data-step="${escape(step.key)}">${step.done ? `<span class="mark" aria-hidden="true">✓</span><span class="visually-hidden">Done: </span>` : ""}<span class="words">${words}</span>${action ? ` <span class="step-action">${action}</span>` : ""}${below}</li>`;
 }
 
 /**
@@ -2063,6 +2364,16 @@ function runDetails(opened) {
   if (opened.loading) return `<p class="quiet">Reading the run…</p>`;
   if (!opened.run) return `<p class="message">${escape(opened.error ?? "Workshop couldn't read the run.")}</p>`;
   const run = opened.run;
+  const slowest = run.checkTime?.slowest ?? [];
+  const below = `${slowest.length ? `<h3>Slowest checks</h3><ol class="slowest">${slowest.map((check) => `<li><code>${escape(check.command)}</code> <span class="quiet">${escape(B.duration(check.seconds))}, ${escape(check.kind)}${check.issues?.length ? ` for ${check.issues.map((n) => `#${n}`).join(", ")}` : ""}${check.passed ? "" : ", failed"}</span></li>`).join("")}</ol>` : ""}
+    ${run.flaky?.length ? `<h3>Flaky tests in this run</h3><ul class="flaky">${run.flaky.map((test) => `<li><code>${escape(test.test)}</code> <span class="quiet">${test.issue === null ? "in the full check" : `in #${test.issue}`}</span></li>`).join("")}</ul>` : ""}`;
+  // A finished run, or one whose push is being tried again, is its Run finished card, as at the top of the Queue.
+  if (F.hasEnded(run) || state.finished.retrying.has(run.runId)) {
+    return `${opened.error ? `<p class="message">${escape(opened.error)}</p>` : ""}
+      <p class="quiet">${escape(run.startedBy === "schedule" ? "Scheduled" : "Run now")}, ${escape(when(run.queuedAt))} · <span class="check-time">${escape(B.checkTimeText(run.checkTime))}</span></p>
+      ${runCard(run)}
+      ${below}`;
+  }
   const groups = B.ticketsByOutcome(run.tickets);
   const tickets = (title, list) =>
     list.length === 0
@@ -2075,7 +2386,6 @@ function runDetails(opened) {
               ${ticketPlan(run, ticket)}</li>`,
           )
           .join("")}</ul>`;
-  const slowest = run.checkTime?.slowest ?? [];
   return `${opened.error ? `<p class="message">${escape(opened.error)}</p>` : ""}
     <p><b class="state">${escape(B.runState(run))}</b> <span class="quiet">${escape(run.startedBy === "schedule" ? "Scheduled" : "Run now")}, ${escape(when(run.queuedAt))}</span></p>
     ${B.isLive(run) && state.runs.step?.runId === run.runId ? `<p class="step">${escape(state.runs.step.text)}</p>` : ""}
@@ -2085,8 +2395,7 @@ function runDetails(opened) {
       <dt>Check time</dt><dd class="check-time">${escape(B.checkTimeText(run.checkTime))}</dd>
     </dl>
     ${tickets("Merged", groups.merged)}${tickets("Held back", groups.heldBack)}${tickets("Failed", groups.failed)}${tickets("Other", groups.other)}
-    ${slowest.length ? `<h3>Slowest checks</h3><ol class="slowest">${slowest.map((check) => `<li><code>${escape(check.command)}</code> <span class="quiet">${escape(B.duration(check.seconds))}, ${escape(check.kind)}${check.issues?.length ? ` for ${check.issues.map((n) => `#${n}`).join(", ")}` : ""}${check.passed ? "" : ", failed"}</span></li>`).join("")}</ol>` : ""}
-    ${run.flaky?.length ? `<h3>Flaky tests in this run</h3><ul class="flaky">${run.flaky.map((test) => `<li><code>${escape(test.test)}</code> <span class="quiet">${test.issue === null ? "in the full check" : `in #${test.issue}`}</span></li>`).join("")}</ul>` : ""}`;
+    ${below}`;
 }
 
 /** How many questions are open in the chat beside Workshop, for the Grilling tab. */
@@ -2447,6 +2756,7 @@ $("view").addEventListener("click", (event) => {
   if (target.dataset.link) {
     // Links open through the host, which asks the user (S5); a no is theirs to give.
     event.preventDefault();
+    if (target.dataset.stepDone) markDone(target.dataset.runId, target.dataset.stepDone);
     return void request("ui/open-link", { url: target.dataset.link }).catch(() => {});
   }
   if (pressed) {
@@ -2558,6 +2868,25 @@ $("view").addEventListener("click", (event) => {
     return render();
   }
   if (target.dataset.run) return void openRun(target.dataset.run);
+  if (target.dataset.runCard) {
+    state.runsOpen = true;
+    return void openRun(target.dataset.runCard);
+  }
+  if (target.id === "dismiss-finished") return void dismissFinished();
+  if (target.dataset.retry) return void retryPush(target.dataset.retry);
+  if (target.dataset.closeSpec) return void closeSpec(target.dataset.runId, Number(target.dataset.closeSpec));
+  if (target.dataset.showApp) {
+    if (target.dataset.showApp !== "open") markDone(target.dataset.runId, "app");
+    return void showProjectApp(target.dataset.showApp === "open" ? "open" : "details");
+  }
+  if (target.dataset.which) {
+    const runId = target.dataset.which;
+    if (!state.finished.which.delete(runId)) {
+      state.finished.which.add(runId);
+      markDone(runId, "tests");
+    }
+    return render();
+  }
   if (target.dataset.fold) {
     const key = target.dataset.fold;
     if (!state.unfolded.delete(key)) {

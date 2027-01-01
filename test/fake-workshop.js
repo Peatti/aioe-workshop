@@ -56,6 +56,12 @@ function madeUpStore() {
     postsBusy: 0,
     /** Whether the engine granted Workshop its brain branch: when not, every `aioe/brain.*` call is `outside_scope`. */
     brainGranted: true,
+    /** The apps shown for `aioe/projects.showApp`, as the shell shows them (apps spec 0.15, S35): `{ app, at }` each. */
+    shownApps: [],
+    /** Whether `aioe/projects.showApp` is answered as an Ometto before 0.15 does: an unknown method. */
+    noShowApp: false,
+    /** Why the next `retry_push` is refused, as the engine says it (E24.25), or `null` to try it. */
+    retryRefused: null,
   };
 }
 
@@ -141,6 +147,7 @@ function answerGithub(store, tool, args) {
     if (Array.isArray(args.labels)) found.labels = args.labels;
     if (typeof args.title === "string") found.title = args.title;
     if (typeof args.body === "string") found.body = args.body;
+    if (args.state === "closed" || args.state === "open") found.state = args.state;
     return text({ number: found.number, url: `https://github.com/${repo}/issues/${found.number}` });
   }
   return failed(`${tool} is not faked`);
@@ -195,8 +202,8 @@ function run(overrides = {}) {
   };
 }
 
-/** A run without its tickets, full check and flaky tests: `afkRunSummary`. */
-function summary({ tickets, fullCheck, flaky, ...rest }) {
+/** A run without its tickets, full check, flaky tests and parents done: `afkRunSummary`. */
+function summary({ tickets, fullCheck, flaky, parentsDone, parentsUnread, ...rest }) {
   return rest;
 }
 
@@ -266,6 +273,23 @@ function answerProjects(store, method, params) {
   if (method === "aioe/projects.run") {
     const found = store.runs.find((each) => each.runId === params?.runId);
     return found ? { result: { run: found } } : refuse(`No run ${params?.runId}`, "not_found");
+  }
+  if (method === "aioe/projects.showApp") {
+    // The shell's, not the engine's (S35): shown when it is the app of one of the user's projects.
+    if (store.noShowApp) return { error: { code: -32601, message: "Method not found" } };
+    if (!store.projects.some((each) => each.app?.name === params?.app)) return refuse(`${params?.app} is not the app of one of your projects`, "not_found");
+    store.shownApps.push({ app: params.app, at: params.at });
+    return { result: {} };
+  }
+  if (method === "aioe/projects.retryPush") {
+    // Try again (E24.25): a run that ended `push_failed`, with no run of its project going, is running again.
+    const found = store.runs.find((each) => each.runId === params?.runId);
+    if (!found) return refuse(`No run ${params?.runId}`, "not_found");
+    if (store.retryRefused) return refuse(store.retryRefused);
+    if (found.end?.outcome !== "push_failed") return refuse("That run's push didn't fail");
+    if (store.runs.some((each) => each.project === found.project && each.status !== "finished")) return refuse(`${found.project}'s run is going`);
+    Object.assign(found, { status: "running", end: null, endedAt: null, doing: { issue: null, from: "runner", text: "Pushing", steps: null } });
+    return { result: { run: found } };
   }
   if (method === "aioe/projects.stopRun") {
     const found = store.runs.find((each) => each.runId === params?.runId);

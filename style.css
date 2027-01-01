@@ -111,6 +111,31 @@ button.ticket-now[aria-expanded="true"] .name::after { content: " ▴"; }
 .facts dt { color: var(--quiet); }
 .facts dd { margin: 0; }
 
+/* The Run finished card: at the top of the Queue until dismissed, and a finished run's page. Its look says how it came out. */
+.column.queue:has(.finished) { flex-basis: 340px; }
+.finished { background: var(--bg); border: 1px solid var(--line); border-left: 4px solid #15803d; border-radius: 6px; padding: 8px 10px; overflow-wrap: anywhere; }
+.finished.partial { border-left-color: #b45309; }
+.finished.nothing { border-left-color: var(--quiet); }
+.finished.push-failed { border-left-color: var(--warn); }
+.finished.retrying { border-left-color: var(--accent); }
+.finished-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.finished h3 { margin: 0; font-size: 14px; }
+.finished.push-failed h3 { color: var(--warn); }
+.finished h4 { font-size: 12px; margin: 10px 0 4px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--quiet); }
+.finished p { margin: 4px 0; }
+.finished .did, .finished .todo, .finished-more { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.finished .did button.open, .finished-more button.open { text-align: left; border: 0; padding: 0; background: none; }
+.finished .did .number, .finished .todo .number { color: var(--quiet); }
+.finished .todo-step.done { color: var(--quiet); list-style: none; margin-left: -18px; }
+.finished .todo-step.done .mark { display: inline-block; width: 18px; color: #15803d; }
+.finished .todo-step.going { font-weight: 600; }
+.finished .step-action button { font-size: 12px; padding: 2px 8px; }
+.finished a { color: var(--accent); }
+.finished .skipped { font-size: 12px; background: var(--panel); border-radius: 6px; padding: 6px 8px; margin: 4px 0 0; white-space: pre-wrap; max-height: 200px; overflow: auto; }
+.finished .nothing { font-weight: 600; }
+.finished-more { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; font-size: 13px; }
+.runs .finished { margin: 8px 0; }
+
 /* Grilling: the question up now, large, the Decided list beside it (a sheet on a phone), and the drafts. */
 .pages { display: flex; gap: 4px; }
 .pages button[aria-current="page"] { border-color: var(--accent); color: var(--accent); }
