@@ -879,6 +879,10 @@ function writeNote(path, make) {
       cantKeep(error);
       return false;
     }
+  }).catch((error) => {
+    // A write that went wrong before reaching the brain stops only itself, not the writes after it.
+    cantKeep(error);
+    return false;
   });
   return writing;
 }
@@ -1326,7 +1330,7 @@ async function publishTickets(project) {
   // The spec is the tickets' parent only in its own repository.
   const spec = state.grill.spec?.repo === project.repo ? state.grill.spec : null;
   const made = [];
-  const numberOf = (ref) => (typeof ref === "number" ? ref : draft.published[ref]?.number);
+  const numberOf = (ref) => (typeof ref === "number" ? ref : draft.published[ref]?.number ?? null);
   const list = () => draft.tickets.filter((ticket) => draft.published[ticket.key]).map((ticket) => `#${draft.published[ticket.key].number}`).join(", ");
   const step = async (what, work) => {
     try {

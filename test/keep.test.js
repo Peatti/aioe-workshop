@@ -34,6 +34,9 @@ test("a grilling's record is written in its note's block and read back, keeping 
   const edited = made.replace("# Grilling: Keep the boil times", "# Grilling: Keep the boil times\n\nMy own note.");
   const again = K.grillingNote({ ...kept, idea: "Keep boil times" }, edited, "chat-grill-1");
   assert.match(again, /My own note\./);
+  // A part of the block another app or agent added stays too.
+  const theirs = again.replace('"idea":', '"theirs": "kept",\n  "idea":');
+  assert.match(K.grillingNote(kept, theirs, "chat-grill-1"), /"theirs": "kept"/);
   assert.equal(K.readGrillingNote(again).record.idea, "Keep boil times");
 });
 

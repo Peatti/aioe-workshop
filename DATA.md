@@ -13,7 +13,7 @@ chat: "chat-grill-1"
 ---
 # Grilling: Keep the kettle's boil times
 
-Anything outside the block below is yours: Workshop never reads or changes it.
+Workshop's record of this grilling chat: the drafts as you left them, and what was published from them. Workshop writes only the block below; `DATA.md` in Workshop's package says what it holds.
 
 ```workshop-grilling
 {
@@ -38,7 +38,7 @@ Anything outside the block below is yours: Workshop never reads or changes it.
 ```
 ````
 
-The block, fenced as `workshop-grilling`, holds one JSON object:
+Workshop makes the note with that title, heading and line, and afterwards changes only the block. The block, fenced as `workshop-grilling`, holds one JSON object:
 
 | Part | Meaning |
 |------|---------|
@@ -51,7 +51,7 @@ The block, fenced as `workshop-grilling`, holds one JSON object:
 | `drafts.tickets.linked` | The blocked-by links made, each the issue's number, `<`, and the number of the issue it is blocked by: `"9<8"` is #9 blocked by #8. |
 | `drafts.tickets.queued` | The issues queued from the draft. OK'ing it queues only the rest. |
 
-Every part may be missing; Workshop reads what it can and leaves out what it can't (a draft without its tickets, a ticket without its `key`), and a note whose block isn't JSON starts its drafts afresh. It writes every part, and keeps anything else in the note, outside the block, as it is. Parts of the block it doesn't know are dropped when it writes it again.
+Every part may be missing; Workshop reads what it can and leaves out what it can't (a draft without its tickets, a ticket without its `key`), and a note whose block isn't JSON starts its drafts afresh. It writes every part it knows, and keeps as they are anything else in the note, outside the block, and parts of the block it doesn't know.
 
 ## `workshop/ideas/<project>`
 

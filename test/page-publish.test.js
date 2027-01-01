@@ -253,3 +253,31 @@ test("a write the brain declines is said, and Workshop works on", options, async
     await finish(host);
   }
 });
+
+test("the AI's new spec after a publish: Not now leaves it and asks again on reopening; a new spec publishes as a new issue", options, async () => {
+  const { host, frame, store } = await grilling();
+  try {
+    await frame.getByRole("button", { name: "Write spec" }).click();
+    await host.sendChatEvent({ kind: "agent_message", text: SPEC });
+    const draft = frame.getByRole("dialog", { name: "Spec draft" });
+    await draft.getByRole("button", { name: "OK, publish the spec" }).click();
+    await draft.getByText("Published as #7 in ada-example/kettle.").waitFor();
+
+    await frame.getByRole("button", { name: "Write spec" }).click();
+    await host.sendChatEvent({ kind: "agent_message", text: SPEC_AGAIN });
+    const ask = frame.getByRole("dialog", { name: "New spec draft" });
+    await ask.getByRole("button", { name: "Not now" }).click();
+    await ask.waitFor({ state: "detached" });
+    assert.equal(await draft.count(), 0);
+
+    await frame.getByRole("button", { name: "The spec draft" }).click();
+    await ask.getByRole("button", { name: "It's a new spec" }).click();
+    assert.equal(await draft.getByRole("textbox", { name: "Title" }).inputValue(), "Boil times, kept");
+    await draft.getByRole("button", { name: "OK, publish the spec" }).click();
+    await draft.getByText("Published as #8 in ada-example/kettle.").waitFor();
+    assert.deepEqual(issuesOf(store).slice(6).map((each) => [each.number, each.title]), [[7, "Boil times"], [8, "Boil times, kept"]]);
+    await frame.getByText("Spec: ada-example/kettle#8 Boil times, kept").waitFor({ state: "attached" });
+  } finally {
+    await finish(host);
+  }
+});

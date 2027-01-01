@@ -129,12 +129,23 @@
   /** A grilling's record, as JSON, in the note's block: what is compared to tell whether it changed. */
   const recordText = (kept) => JSON.stringify(recordOf(kept), null, 2);
 
+  /** The block's object as it is in a note, parts Workshop doesn't know included; `{}` when it can't be read. */
+  function rawBlock(content) {
+    const found = blockPattern().exec(text(content));
+    try {
+      return record(found ? JSON.parse(found[1]) : null) ?? {};
+    } catch {
+      return {};
+    }
+  }
+
   /**
-   * A grilling's note with `kept` in its block. The rest of the note as it was (`previous`) is kept: only the block is
-   * Workshop's. A new note gets a title, a heading and a line on what it is.
+   * A grilling's note with `kept` in its block. The rest of the note as it was (`previous`) is kept, and so are parts
+   * of the block Workshop doesn't know: only its own parts are Workshop's. A new note gets a title, a heading and a
+   * line on what it is.
    */
   function grillingNote(kept, previous, chat) {
-    const block = "```" + BLOCK + "\n" + recordText(kept) + "\n```";
+    const block = "```" + BLOCK + "\n" + JSON.stringify({ ...rawBlock(previous), ...recordOf(kept) }, null, 2) + "\n```";
     const before = text(previous);
     if (blockPattern().test(before)) return before.replace(blockPattern(), () => block);
     if (before.trim() !== "") return `${before.replace(/\s*$/, "")}\n\n${block}\n`;
@@ -148,9 +159,9 @@
     return text(content).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").replace(/^\s*#[^\n]*\n?/, "").trim();
   }
 
-  /** A project's idea note. */
-  function ideaNote(idea, project) {
-    const title = `Idea to grill for ${text(project)}`;
+  /** A project's idea note, titled with its repository. */
+  function ideaNote(idea, repo) {
+    const title = `Idea to grill for ${text(repo)}`;
     return `---\ntitle: ${JSON.stringify(title)}\n---\n# ${title}\n\n${text(idea).trim()}\n`;
   }
 
