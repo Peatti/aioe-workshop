@@ -298,6 +298,42 @@
     }
   }
 
+  // ---- What a running ticket is doing (session interface 0.50.0, E24.21).
+
+  /** What the runner says while it merges a ticket (the engine's `RUNNER_DOING.merging`). */
+  const MERGING_DOING = "Merging the work";
+
+  /**
+   * A run's `doing` in one line: the step or phrase, and with a plan how far along it is, "Writing the tests · 3 of 7",
+   * 3 being the steps done. `""` for none.
+   */
+  function doingText(doing) {
+    if (!doing || typeof doing.text !== "string" || doing.text.trim() === "") return "";
+    const steps = doing.steps;
+    return `${doing.text}${steps && Number.isFinite(steps.done) && Number.isFinite(steps.total) && steps.total > 0 ? ` · ${steps.done} of ${steps.total}` : ""}`;
+  }
+
+  /** Whether a run's ticket has a plan: one step or more. */
+  const hasPlan = (ticket) => Array.isArray(ticket?.plan?.entries) && ticket.plan.entries.length > 0;
+
+  /**
+   * A run's ticket's plan as steps, each `{ text, state }`, `state` `done`, `going` or `todo`: its agent's, then
+   * Checking and Merging, the runner's. `doing` is the run's, for whether the runner is checking or merging it now.
+   * Empty for a ticket with no plan.
+   */
+  function planSteps(ticket, doing = null) {
+    if (!hasPlan(ticket)) return [];
+    const state = (status) => (status === "completed" ? "done" : status === "in_progress" ? "going" : "todo");
+    const steps = ticket.plan.entries
+      .filter((entry) => typeof entry?.content === "string" && entry.content.trim() !== "")
+      .map((entry) => ({ text: entry.content.trim(), state: state(entry.status) }));
+    const runner = doing?.from === "runner" && doing.issue === ticket.issue;
+    const merging = runner && doing.text === MERGING_DOING;
+    const done = ["merged", "pushed", "held_back"].includes(ticket.status);
+    const checking = done || merging ? "done" : ticket.status === "checking" || runner ? "going" : "todo";
+    return [...steps, { text: "Checking", state: checking }, { text: "Merging", state: done ? "done" : merging ? "going" : "todo" }];
+  }
+
   // ---- What GitHub's MCP server answers, read leniently: an MCP CallToolResult, its value as structured content or
   // JSON text, and the lists in it under whatever key.
 
@@ -448,6 +484,10 @@
     stepText,
     stepStill,
     runMark,
+    MERGING_DOING,
+    doingText,
+    hasPlan,
+    planSteps,
     toolValue,
     toolError,
     readIssue,

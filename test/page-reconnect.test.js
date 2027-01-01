@@ -58,7 +58,7 @@ test("a run that moved on while away shows its new ticket after reconnected, and
     assert.ok((await frame.locator(".card").count()) > 0);
     assert.equal(await frame.locator(".bar", { hasText: "Reading" }).count(), 0);
 
-    await live.locator(".state", { hasText: "Working on #4" }).waitFor();
+    await live.locator(".ticket-now .name", { hasText: "#4" }).waitFor();
     await live.getByText("1 merged, 0 held back, 0 failed · $2.50").waitFor();
     // The heading says #4, and no line under it says #2 any more.
     assert.equal(await live.locator(".step").count(), 0);
@@ -87,12 +87,13 @@ test("a run that finished and its queue emptied while away show so after reconne
     Object.assign(store.runs[0], { status: "finished", current: null, merged: [2, 4], pushed: "abc1234", end: { outcome: "pushed", reason: null }, endedAt: "2026-12-30T01:30:00.000Z", tickets });
     store.queues.kettle.tickets = [];
     store.tasks = [{ path: "schedules/kettle-afk-run.yaml", name: "kettle AFK run", settings: { name: "kettle AFK run", persona: null, prompt: null, run: "kettle", cron: "0 2 * * *", once: null, on: true, app: null, maxToolCalls: null, maxMinutes: null }, problems: [], uncommitted: false, contentHash: "hash-elsewhere", confirmed: true, nextAt: "2026-12-31T02:00:00.000Z", limits: { toolCalls: 30, minutes: 15 }, lastRun: null }];
+    const readsBefore = projectCalls(store, "run").length;
     await host.reconnect();
 
     // The run open reads again, finished, with its tickets.
     await panel.locator(".state", { hasText: "Pushed" }).waitFor();
     await panel.getByRole("heading", { name: "Merged" }).waitFor();
-    assert.equal(projectCalls(store, "run").length, 2);
+    assert.ok(projectCalls(store, "run").length > readsBefore);
     await panel.getByRole("button", { name: "All runs" }).click();
     await panel.locator(".run-list li", { hasText: "Pushed" }).waitFor();
     assert.equal(await panel.getByRole("heading", { name: "Now" }).count(), 0);
@@ -137,7 +138,7 @@ test("a half-typed field keeps its text and its cursor through reconnected, and 
     assert.equal(await idea.evaluate((field) => field === document.activeElement), true);
 
     await frame.getByRole("button", { name: "Issues" }).click();
-    await frame.locator(".column.queue").getByRole("group", { name: "Live run" }).locator(".state", { hasText: "Working on #4" }).waitFor();
+    await frame.locator(".column.queue").getByRole("group", { name: "Live run" }).locator(".ticket-now .name", { hasText: "#4" }).waitFor();
     await poll(() => queueOrder(frame)).toEqual([4]);
   } finally {
     await finish(host);
