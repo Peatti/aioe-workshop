@@ -47,25 +47,71 @@
 
   // ---- Answers, and the Decided list.
 
-  /** The message Accept sends into the chat: which card it answers, its question, then the answer. */
-  function answerMessage(card, answer) {
-    return `Answer to card ${card.id}, “${questionOf(card.fields)}”:\n${answer}`;
-  }
+  /** A card's question on one line, as a message names it. */
+  const questionLine = (fields) => questionOf(fields).replace(/\s+/g, " ");
 
-  /** The card and answer in a message `answerMessage` made, or `null`. */
-  function readAnswerMessage(message) {
-    const found = /^Answer to card (\S+), “[\s\S]*?”:\n([\s\S]*)$/.exec(text(message));
-    return found ? { cardId: found[1], answer: found[2].trim() } : null;
+  /** The message that answers one card: which card it answers, its question, then the answer. */
+  function answerMessage(card, answer) {
+    return `Answer to card ${card.id}, “${questionLine(card.fields)}”:\n${answer}`;
   }
 
   /**
-   * What a grilling chat has asked and decided, from its events (apps spec "Chat events") and the answers sent from
-   * this page that the chat hasn't given back yet (`sent`: card id to `{ answer, at }`, `at` the number of events when
-   * sent). Gives the Choice cards in the order first shown, `{ id, fields, at }` each (`at` where last shown or
-   * changed); each one's latest answer, `{ answer, at }`, by card id; the Decided list, `{ id, question, answer }` in the
-   * cards' order; and the cards still open, oldest first. A card the AI changed after its answer is open again.
+   * The message a round's answers go in, together: `entries` is `{ card, answer }` each, in the round's order. One
+   * answer is `answerMessage`'s alone.
    */
-  function readGrilling(events, sent = {}) {
+  function roundMessage(entries) {
+    if (entries.length === 1) return answerMessage(entries[0].card, entries[0].answer);
+    return `Answers to this round:\n\n${entries.map(({ card, answer }) => answerMessage(card, answer)).join("\n\n")}`;
+  }
+
+  /** The answers in a message `answerMessage` or `roundMessage` made, `{ cardId, answer }` each, in order: none for another message. */
+  function readAnswers(message) {
+    const words = text(message);
+    const body = words.startsWith("Answers to this round:\n") ? words.slice("Answers to this round:\n".length).replace(/^\s+/, "") : words;
+    if (!body.startsWith("Answer to card ")) return [];
+    const heads = [...body.matchAll(/^Answer to card (\S+), “.*”:$/gm)];
+    if (heads.length === 0 || heads[0].index !== 0) return [];
+    return heads.flatMap((head, at) => {
+      const answer = body.slice(head.index + head[0].length, at + 1 < heads.length ? heads[at + 1].index : body.length).trim();
+      return answer === "" ? [] : [{ cardId: head[1], answer }];
+    });
+  }
+
+  /** The card and answer in a message `answerMessage` made, or `null`: the first of a round's. */
+  function readAnswerMessage(message) {
+    return readAnswers(message)[0] ?? null;
+  }
+
+  /**
+   * Where the AI's turn running now started, the place of the message that started it in the events; `null` when none
+   * is running: a turn runs from a message sent into the chat until it ends or fails.
+   */
+  function turnRunningFrom(events) {
+    let from = null;
+    (Array.isArray(events) ? events : []).forEach((event, at) => {
+      if (event?.kind === "user_message") from = from ?? at;
+      else if (event?.kind === "turn_ended" || event?.kind === "turn_failed") from = null;
+    });
+    return from;
+  }
+
+  /**
+   * What a grilling chat has asked and decided, from its events (apps spec "Chat events"), the answers sent from this
+   * page that the chat hasn't given back yet (`sent`: card id to `{ answer, at }`, `at` the number of events when
+   * sent), and the round's answers given here and not sent yet (`held`, the same). Gives:
+   *
+   * - `cards`: the Choice cards in the order first shown, `{ id, fields, at, first }` each (`at` where last shown or
+   *   changed, `first` where first shown);
+   * - `answers`: each card's latest answer sent or given in the chat, `{ answer, at }`, by card id;
+   * - `decided`: the Decided list, `{ id, question, answer }` in the cards' order;
+   * - `preparing`: whether the AI's turn is running, and `waiting`, the cards it has shown in it so far: they come up
+   *   once it ends;
+   * - `open`: the cards up and not answered, oldest first (a card the AI changed after its answer is open again);
+   * - `round`: those of them Workshop's card answers, in order, and `held`, the round's answers not sent yet that still
+   *   stand, by card id: an answer held before the AI changed its card no longer does.
+   */
+  function readGrilling(events, sent = {}, held = {}) {
+    const list = Array.isArray(events) ? events : [];
     const cards = [];
     const byId = new Map();
     const answers = {};
@@ -73,31 +119,45 @@
       if (typeof id !== "string" || words === "") return;
       if (!answers[id] || answers[id].at <= at) answers[id] = { answer: words, at };
     };
-    (Array.isArray(events) ? events : []).forEach((event, at) => {
+    list.forEach((event, at) => {
       if (event?.kind === "card_shown") {
         const card = record(event.card);
         if (!card || card.type !== "choice" || typeof card.id !== "string") return;
         const fields = record(card.fields) ?? {};
         if (byId.has(card.id)) Object.assign(byId.get(card.id), { fields, at });
         else {
-          const kept = { id: card.id, fields, at };
+          const kept = { id: card.id, fields, at, first: at };
           byId.set(card.id, kept);
           cards.push(kept);
         }
       } else if (event?.kind === "card_answered") {
         answer(event.cardId, text(event.text).trim(), at);
       } else if (event?.kind === "user_message" && event.fromApp) {
-        const read = readAnswerMessage(event.text);
-        if (read) answer(read.cardId, read.answer, at);
+        for (const read of readAnswers(event.text)) answer(read.cardId, read.answer, at);
       }
     });
     for (const [id, each] of Object.entries(record(sent) ?? {})) answer(id, text(each?.answer).trim(), typeof each?.at === "number" ? each.at : 0);
     const answered = (card) => answers[card.id] !== undefined && answers[card.id].at >= card.at;
+    const from = turnRunningFrom(list);
+    const up = (card) => from === null || card.first < from;
+    const open = cards.filter((card) => up(card) && !answered(card));
+    const round = open.filter((card) => answersHere(card.fields)).map((card) => card.id);
+    const heldNow = {};
+    for (const id of round) {
+      const each = record(record(held)?.[id]);
+      const words = text(each?.answer).trim();
+      const at = typeof each?.at === "number" ? each.at : -1;
+      if (words !== "" && at >= byId.get(id).at) heldNow[id] = { answer: words, at };
+    }
     return {
       cards,
       answers,
       decided: cards.filter(answered).map((card) => ({ id: card.id, question: questionOf(card.fields), answer: answers[card.id].answer })),
-      open: cards.filter((card) => !answered(card)).map((card) => card.id),
+      preparing: from !== null,
+      waiting: cards.filter((card) => !up(card)).map((card) => card.id),
+      open: open.map((card) => card.id),
+      round,
+      held: heldNow,
     };
   }
 
@@ -126,9 +186,12 @@
 
   // ---- What Workshop sends into the chat.
 
-  /** The first message of a grilling chat. */
+  /**
+   * The first message of a grilling chat: it asks for rounds, every question that can be asked now in one turn, as
+   * Workshop shows them together once the turn ends and sends their answers back together.
+   */
   function startMessage(repo, idea) {
-    return `Grill me about this, for ${repo}, one question at a time:\n\n${idea.trim()}`;
+    return `Grill me about this, for ${repo}, in rounds: ask every question you can without guessing at an answer still to come, each as its own Choice card, all in this turn, then wait for the round's answers. Questions that depend on them come in the next round.\n\n${idea.trim()}`;
   }
 
   /** Write spec's message. */
@@ -290,7 +353,10 @@
     pickOf,
     questionOf,
     answerMessage,
+    roundMessage,
+    readAnswers,
     readAnswerMessage,
+    turnRunningFrom,
     readGrilling,
     startingChoice,
     chosenAnswer,

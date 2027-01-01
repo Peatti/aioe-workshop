@@ -1,6 +1,6 @@
 # Workshop's data
 
-Workshop keeps its grillings in one brain branch, `workshop`: what it would lose when it closes. Its issues are on GitHub, and its projects, queues and runs are the engine's. What a grilling asked and decided is read from the chat each time, so it isn't kept here.
+Workshop keeps its grillings in one brain branch, `workshop`: what it would lose when it closes. Its issues are on GitHub, and its projects, queues and runs are the engine's. What a grilling asked and decided is read from the chat each time, so it isn't kept here; only the answers to a round not sent yet are.
 
 ## `workshop/grilling/<chat>`
 
@@ -33,7 +33,8 @@ Workshop's record of this grilling chat: the drafts as you left them, and what w
       "linked": [],
       "queued": []
     }
-  }
+  },
+  "round": { "c12": { "answer": "Celsius", "at": 31 } }
 }
 ```
 ````
@@ -50,6 +51,7 @@ Workshop makes the note with that title, heading and line, and afterwards change
 | `drafts.tickets.published` | How far publishing got: by ticket key, the issue it was made as (`number`), with the `title` and `body` it has on GitHub. OK'ing the draft makes only the tickets not here, and updates those here whose title or text was edited. |
 | `drafts.tickets.linked` | The blocked-by links made, each the issue's number, `<`, and the number of the issue it is blocked by: `"9<8"` is #9 blocked by #8. |
 | `drafts.tickets.queued` | The issues queued from the draft. OK'ing it queues only the rest. |
+| `round` | The answers given to the round of questions up now and not sent into the chat yet, by the card's id: the `answer` in words, and `at`, how many events the chat had when it was given. An answer given before the AI last changed its card no longer stands. Empty once the round's answers are sent. |
 
 Every part may be missing; Workshop reads what it can and leaves out what it can't (a draft without its tickets, a ticket without its `key`), and a note whose block isn't JSON starts its drafts afresh. It writes every part it knows, and keeps as they are anything else in the note, outside the block, and parts of the block it doesn't know.
 

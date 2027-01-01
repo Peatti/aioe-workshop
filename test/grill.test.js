@@ -43,11 +43,13 @@ test("the Decided list is read from the chat: answers in the chat, Accept's mess
   const events = [
     { kind: "user_message", text: "Grill me", fromApp: "workshop" },
     choice("c1", storage),
+    { kind: "turn_ended", stopReason: "end_turn" },
     { kind: "card_answered", cardId: "c1", answer: "In SQLite", text: "In SQLite" },
     choice("c2", units),
     { kind: "user_message", text: G.answerMessage({ id: "c2", fields: units }, "Fahrenheit"), fromApp: "workshop" },
     choice("c3", { question: "Whistle?", options: ["Yes", "No"] }),
     { kind: "card_shown", card: { id: "n1", type: "notice", fields: { text: "Hi" } }, changed: false },
+    { kind: "turn_ended", stopReason: "end_turn" },
   ];
   const read = G.readGrilling(events);
   assert.deepEqual(read.cards.map((card) => card.id), ["c1", "c2", "c3"]);
@@ -137,5 +139,71 @@ test("Cut tickets names the spec once published, and asks for cuts that leave th
   assert.match(G.ticketsRequest({ number: 12, title: "Boil times" }), /the spec, #12,/);
   assert.match(G.ticketsRequest(null), /what we decided/);
   assert.match(G.ticketsRequest(null), /leave the checks green/);
-  assert.match(G.startMessage("ada-example/kettle", " Boil times \n"), /^Grill me about this, for ada-example\/kettle, one question at a time:\n\nBoil times$/);
+  const start = G.startMessage("ada-example/kettle", " Boil times \n");
+  assert.match(start, /^Grill me about this, for ada-example\/kettle, in rounds: ask every question you can without guessing at an answer still to come, each as its own Choice card, all in this turn, then wait for the round's answers\./);
+  assert.match(start, /\n\nBoil times$/);
+});
+
+test("a round's answers go in one message, which reads back as each card's answer; one answer alone as before", () => {
+  const c1 = { id: "c1", fields: storage };
+  const c2 = { id: "c2", fields: { ...units, question: "Which\nunits?" } };
+  const message = G.roundMessage([{ card: c1, answer: "In the kettle's flash\nnot a file" }, { card: c2, answer: "Celsius" }]);
+  assert.equal(message, "Answers to this round:\n\nAnswer to card c1, “Where are the boil times kept?”:\nIn the kettle's flash\nnot a file\n\nAnswer to card c2, “Which units?”:\nCelsius");
+  assert.deepEqual(G.readAnswers(message), [{ cardId: "c1", answer: "In the kettle's flash\nnot a file" }, { cardId: "c2", answer: "Celsius" }]);
+  assert.equal(G.roundMessage([{ card: c1, answer: "In SQLite" }]), G.answerMessage(c1, "In SQLite"));
+  assert.deepEqual(G.readAnswers(G.answerMessage(c1, "In SQLite")), [{ cardId: "c1", answer: "In SQLite" }]);
+  assert.deepEqual(G.readAnswers("Grill me about this"), []);
+
+  // Read from the chat, both are decided.
+  const read = G.readGrilling([choice("c1", storage), choice("c2", units), { kind: "user_message", text: message, fromApp: "workshop" }, { kind: "turn_ended" }]);
+  assert.deepEqual(read.decided.map((each) => [each.id, each.answer]), [["c1", "In the kettle's flash\nnot a file"], ["c2", "Celsius"]]);
+  assert.deepEqual(read.open, []);
+});
+
+test("the cards the AI shows while its turn runs wait, and come up together as a round once it ends", () => {
+  const start = { kind: "user_message", text: G.startMessage("ada-example/kettle", "Boil times"), fromApp: "workshop" };
+  const whistle = { question: "Whistle?", options: ["Yes", "No"], pick: "Yes" };
+  const order = { question: "Rank them", mode: "order", options: ["A", "B"] };
+  const writing = [start, choice("c1", storage), choice("c2", units)];
+  const preparing = G.readGrilling(writing);
+  assert.equal(preparing.preparing, true);
+  assert.deepEqual(preparing.waiting, ["c1", "c2"]);
+  assert.deepEqual(preparing.open, []);
+  assert.deepEqual(preparing.round, []);
+  assert.equal(G.turnRunningFrom(writing), 0);
+
+  // The turn ends: the round is every card up and open that Workshop's card answers.
+  const ended = [...writing, choice("c3", order), choice("c4", whistle), { kind: "turn_ended", stopReason: "end_turn" }];
+  const round = G.readGrilling(ended);
+  assert.equal(round.preparing, false);
+  assert.deepEqual(round.waiting, []);
+  assert.deepEqual(round.open, ["c1", "c2", "c3", "c4"]);
+  assert.deepEqual(round.round, ["c1", "c2", "c4"]);
+
+  // Answers held in the round are kept apart from those sent: nothing is decided until the round goes.
+  const held = G.readGrilling(ended, {}, { c1: { answer: "In SQLite", at: ended.length }, c2: { answer: " ", at: ended.length }, c9: { answer: "Yes", at: 1 } });
+  assert.deepEqual(held.held, { c1: { answer: "In SQLite", at: ended.length } });
+  assert.deepEqual(held.decided, []);
+  assert.deepEqual(held.round, ["c1", "c2", "c4"]);
+
+  // Discussed mid-round: the cards up stay up while the AI answers; one it changes drops its held answer, one it adds
+  // waits for the turn to end, then joins the round.
+  const discussed = [...ended, { kind: "user_message", text: "Why a file?", fromApp: null }, { ...choice("c1", { ...storage, pick: "In SQLite" }), changed: true }, choice("c5", { question: "Keep how many?", options: ["10", "100"] })];
+  const mid = G.readGrilling(discussed, {}, { c1: { answer: "In SQLite", at: ended.length }, c2: { answer: "Celsius", at: ended.length } });
+  assert.equal(mid.preparing, true);
+  assert.deepEqual(mid.waiting, ["c5"]);
+  assert.deepEqual(mid.round, ["c1", "c2", "c4"]);
+  assert.deepEqual(mid.held, { c2: { answer: "Celsius", at: ended.length } });
+  const after = G.readGrilling([...discussed, { kind: "turn_failed", reason: "cancelled" }], {}, { c2: { answer: "Celsius", at: ended.length } });
+  assert.deepEqual(after.round, ["c1", "c2", "c4", "c5"]);
+  assert.equal(after.preparing, false);
+
+  // A chat from before rounds, one answer per message, still reads.
+  const old = [
+    start, choice("c1", storage), { kind: "turn_ended" },
+    { kind: "user_message", text: G.answerMessage({ id: "c1", fields: storage }, "In a file"), fromApp: "workshop" }, choice("c2", units), { kind: "turn_ended" },
+    { kind: "user_message", text: G.answerMessage({ id: "c2", fields: units }, "Celsius"), fromApp: "workshop" }, { kind: "turn_ended" },
+  ];
+  assert.deepEqual(G.readGrilling(old).decided.map((each) => each.answer), ["In a file", "Celsius"]);
+  assert.deepEqual(G.readGrilling(old).open, []);
 });

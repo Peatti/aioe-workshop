@@ -4,8 +4,9 @@
 //
 // One note per grilling chat, `workshop/grilling/<chat>`, holds the idea it was started with, the spec published from
 // it (with the text published), and the drafts of the spec and the tickets as the user left them: their edits, the
-// issues each ticket was published as, the blocked-by links made and the tickets queued. The idea typed before Start
-// grilling, before there is a chat, is kept per project in `workshop/ideas/<project>`.
+// issues each ticket was published as, the blocked-by links made and the tickets queued; and the answers given to a
+// round of questions and not sent yet. The idea typed before Start grilling, before there is a chat, is kept per project
+// in `workshop/ideas/<project>`.
 (function (root, make) {
   if (typeof module === "object" && module.exports) module.exports = make();
   else root.WorkshopKeep = make();
@@ -97,7 +98,18 @@
     };
   }
 
-  /** A grilling's record, every part optional: `{ idea, project, spec, drafts: { spec?, tickets? } }`. */
+  /** The round's answers given and not sent yet, by card id: `{ answer, at }` each, `at` the number of the chat's events then. */
+  function roundOf(value) {
+    const round = {};
+    for (const [id, each] of Object.entries(record(value) ?? {})) {
+      const answer = text(record(each)?.answer).trim();
+      const at = place(record(each)?.at);
+      if (id !== "" && answer !== "" && at !== null) round[id] = { answer, at };
+    }
+    return round;
+  }
+
+  /** A grilling's record, every part optional: `{ idea, project, spec, drafts: { spec?, tickets? }, round }`. */
   function recordOf(value) {
     const kept = record(value) ?? {};
     const drafts = record(kept.drafts) ?? {};
@@ -108,6 +120,7 @@
       project: projectOf(kept.project),
       spec: publishedSpecOf(kept.spec),
       drafts: { ...(spec ? { spec } : {}), ...(tickets ? { tickets } : {}) },
+      round: roundOf(kept.round),
     };
   }
 
