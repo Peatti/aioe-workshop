@@ -91,8 +91,8 @@ test("a published spec shows it, survives a reload as published, and OK'ing it a
     assert.equal(issuesOf(store).length, 7);
     assert.equal(issuesOf(store).at(-1).title, "Boil times, kept");
 
-    // After the reload, Cut tickets still names the spec, and its tickets are its sub-issues.
-    await draft.getByRole("button", { name: "Cut tickets" }).click();
+    // After the reload, To tickets still names the spec, and its tickets are its sub-issues.
+    await draft.getByRole("button", { name: "To tickets" }).click();
     await poll(() => posts(host).at(-1)).toMatch(/the spec, #7,/);
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });
     await frame.getByRole("dialog", { name: "Tickets draft" }).getByRole("button", { name: "OK, publish and queue" }).click();

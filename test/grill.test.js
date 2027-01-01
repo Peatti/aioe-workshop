@@ -135,7 +135,7 @@ test("the number of an issue GitHub made, from its number or its address", () =>
   assert.equal(G.createdNumber({ id: "123" }), null);
 });
 
-test("Cut tickets names the spec once published, and asks for cuts that leave the checks green", () => {
+test("To tickets names the spec once published, and asks for cuts that leave the checks green", () => {
   assert.match(G.ticketsRequest({ number: 12, title: "Boil times" }), /the spec, #12,/);
   assert.match(G.ticketsRequest(null), /what we decided/);
   assert.match(G.ticketsRequest(null), /leave the checks green/);
@@ -257,4 +257,19 @@ test("Wrap up asks for the summary now; a reply to it with no block and no quest
   assert.deepEqual(G.readSummary([wrap, agent(summaryMessage(SUMMARY)), { kind: "turn_ended" }]), { at: 1, ...SUMMARY });
   const before = [agent(summaryMessage(SUMMARY)), { kind: "turn_ended" }, wrap, { kind: "turn_ended" }];
   assert.deepEqual(G.readSummary(before), { at: 0, ...SUMMARY });
+});
+
+test("Wrap up carries the round's answers given so far, which read back as decided, and its turn is known while it runs", () => {
+  const entries = [{ card: { id: "c1", fields: storage }, answer: "In a file" }];
+  assert.equal(G.wrapUpMessage([]), G.WRAP_UP_REQUEST);
+  const message = G.wrapUpMessage(entries);
+  assert.ok(message.endsWith(`\n\n${G.WRAP_UP_REQUEST}`));
+  assert.deepEqual(G.readAnswers(message), [{ cardId: "c1", answer: "In a file" }]);
+  const events = [choice("c1", storage), choice("c2", units), { kind: "turn_ended" }, { kind: "user_message", text: message, fromApp: "workshop" }];
+  assert.deepEqual(G.readGrilling(events).decided.map((each) => each.answer), ["In a file"]);
+  assert.equal(G.wrappingUp(events), true);
+  assert.equal(G.wrappingUp([...events, { kind: "turn_ended" }]), false);
+  assert.equal(G.wrappingUp([{ kind: "user_message", text: "Why a file?", fromApp: null }]), false);
+  // Answered with no block, the reply is shown plainly, as for Wrap up alone.
+  assert.equal(G.readSummary([...events, agent("Done: a file."), { kind: "turn_ended" }]).text, "Done: a file.");
 });

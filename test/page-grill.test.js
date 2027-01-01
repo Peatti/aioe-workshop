@@ -438,10 +438,10 @@ test("Write spec makes a draft to edit, and only the user's OK publishes it", op
     assert.deepEqual(githubCalls(store, "issue_write"), []);
 
     await draft.getByRole("button", { name: "OK, publish the spec" }).click();
-    // Where the draft was: published, linked, with Cut tickets next, and no second OK.
+    // Where the draft was: published, linked, with To tickets next, and no second OK.
     await draft.getByText("Published as #7 in ada-example/kettle.").waitFor();
     assert.equal(await draft.getByRole("link", { name: "#7" }).getAttribute("href"), "https://github.com/ada-example/kettle/issues/7");
-    await draft.getByRole("button", { name: "Cut tickets" }).waitFor();
+    await draft.getByRole("button", { name: "To tickets" }).waitFor();
     assert.equal(await draft.getByRole("button", { name: "Published" }).isDisabled(), true);
     const writes = githubCalls(store, "issue_write");
     assert.equal(writes.length, 1);
@@ -457,7 +457,7 @@ test("Write spec makes a draft to edit, and only the user's OK publishes it", op
   }
 });
 
-test("Cut tickets makes a draft of titles, blocked-by links and queue order; the OK publishes, links and queues them in order", options, async () => {
+test("To tickets makes a draft of titles, blocked-by links and queue order; the OK publishes, links and queues them in order", options, async () => {
   const { host, frame, store } = await grilling({ events: [] });
   const { poll } = await kit();
   try {
@@ -512,7 +512,7 @@ test("Cut tickets makes a draft of titles, blocked-by links and queue order; the
   }
 });
 
-test("a draft the user never OKs publishes nothing, and Cut tickets names the spec once it is published", options, async () => {
+test("a draft the user never OKs publishes nothing, and To tickets names the spec once it is published", options, async () => {
   const { host, frame, store } = await grilling({ events: [] });
   const { poll } = await kit();
   try {
@@ -521,8 +521,8 @@ test("a draft the user never OKs publishes nothing, and Cut tickets names the sp
     await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "OK, publish the spec" }).click();
     await frame.getByText("Published the spec as #7 in ada-example/kettle.").waitFor();
 
-    // Cut tickets is the next step, where the draft was.
-    await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "Cut tickets" }).click();
+    // To tickets is the next step, where the draft was.
+    await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "To tickets" }).click();
     await poll(() => posts(host).length).toBe(2);
     assert.match(posts(host)[1], /the spec, #7,/);
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });

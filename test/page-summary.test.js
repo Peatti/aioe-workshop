@@ -49,7 +49,7 @@ const card = (frame) => frame.getByRole("region", { name: "Summary" });
 const current = (frame) => frame.getByRole("region", { name: "Current question" });
 const rows = (frame) => card(frame).locator(".agreed .row").allInnerTexts();
 const posts = (host) => host.record.posts.map((post) => post.text);
-/** The texts of the card's parts in the order they are on the page. */
+/** The class names (else tag names) of the card's parts, in the order they are on the page. */
 const parts = (frame) => card(frame).evaluate((section) => [...section.children].map((each) => each.className || each.tagName.toLowerCase()));
 
 test("the AI's summary is a card where the questions were: a row per topic, then I assumed just above Write spec and To tickets", options, async () => {
@@ -169,7 +169,7 @@ test("a summary block that can't be read shows its text plainly, with both butto
   }
 });
 
-test("before the summary, Wrap up is one quiet button that asks the AI to summarise now", options, async () => {
+test("before the summary, Wrap up is one quiet button that asks the AI to summarise now, with the round's answers given so far", options, async () => {
   const { host, frame } = await grilling({ events: [choice("c1", storage), choice("c2", units), ended] });
   const { poll } = await kit();
   try {
@@ -180,18 +180,24 @@ test("before the summary, Wrap up is one quiet button that asks the AI to summar
     assert.equal(await frame.getByRole("button", { name: "Write spec" }).count(), 0);
     assert.equal(await frame.getByRole("button", { name: "To tickets" }).count(), 0);
 
+    // Half-way through the round: the answer given goes with Wrap up, and is decided.
+    await current(frame).getByRole("button", { name: "Accept" }).click();
+    await current(frame).getByRole("heading", { name: "Which units?" }).waitFor();
     await wrap.click();
-    await poll(() => posts(host)).toEqual([WRAP_UP_REQUEST]);
-    await host.sendChatEvent(echo(WRAP_UP_REQUEST));
+    const sent = `Answer to card c1, “Where are the boil times kept?”:\nIn a file\n\n${WRAP_UP_REQUEST}`;
+    await poll(() => posts(host)).toEqual([sent]);
+    await poll(() => frame.locator("aside.decided .decisions li").allInnerTexts()).toEqual(["Where are the boil times kept?\nIn a file"]);
+    await host.sendChatEvent(echo(sent));
     await frame.getByRole("button", { name: "Wrapping up…" }).waitFor();
     assert.equal(await frame.getByRole("button", { name: "Wrapping up…" }).isDisabled(), true);
-    // The AI answers the open questions itself, as assumptions, and sums up.
-    await host.sendChatEvent(answered("c1", "In a file"));
-    await host.sendChatEvent(answered("c2", "Celsius"));
+
+    // The question left open, the AI settles itself: its summary takes the card's place.
     await host.sendChatEvent(agent(summaryMessage(SUMMARY)));
     await host.sendChatEvent(ended);
     await card(frame).waitFor();
+    assert.equal(await current(frame).count(), 0);
     assert.equal(await frame.getByRole("button", { name: /^Wrap/ }).count(), 0);
+    assert.equal(await frame.getByRole("button", { name: /^Grilling/ }).innerText(), "Grilling");
   } finally {
     await finish(host);
   }

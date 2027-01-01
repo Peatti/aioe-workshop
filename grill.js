@@ -67,7 +67,7 @@
 
   /** The answers in a message `answerMessage` or `roundMessage` made, `{ cardId, answer }` each, in order: none for another message. */
   function readAnswers(message) {
-    const words = text(message);
+    const words = withoutWrapUp(text(message));
     const body = words.startsWith("Answers to this round:\n") ? words.slice("Answers to this round:\n".length).replace(/^\s+/, "") : words;
     if (!body.startsWith("Answer to card ")) return [];
     // A question may run over lines in a message from before rounds, so a head ends at its closing quote and colon.
@@ -216,6 +216,21 @@
   const WRAP_UP_REQUEST =
     'Wrap up now: summarise what we agreed, for me to check in Workshop, in one ```summary block holding JSON, { "agreed": [{ "topic", "text" }], "assumed": ["..."] }, with a short line around it. Put anything you settled without asking me in "assumed". If something must still be asked first, ask it as Choice cards, then summarise.';
 
+  /** Whether a message is Wrap up's: the request alone, or after the round's answers given so far (`wrapUpMessage`). */
+  const isWrapUp = (message) => text(message) === WRAP_UP_REQUEST || text(message).endsWith(`\n\n${WRAP_UP_REQUEST}`);
+
+  /** A message with Wrap up's request taken off its end, leaving the answers it carries. */
+  const withoutWrapUp = (message) => (isWrapUp(message) ? message.slice(0, -WRAP_UP_REQUEST.length).trimEnd() : message);
+
+  /** Wrap up's message, with the round's answers given so far first (`entries` as `roundMessage` takes them), so none is lost. */
+  const wrapUpMessage = (entries) => (entries.length === 0 ? WRAP_UP_REQUEST : `${roundMessage(entries)}\n\n${WRAP_UP_REQUEST}`);
+
+  /** Whether the AI's turn running now answers Wrap up. */
+  function wrappingUp(events) {
+    const from = turnRunningFrom(events);
+    return from !== null && isWrapUp(events[from]?.text);
+  }
+
   // ---- The summary.
 
   /**
@@ -254,7 +269,7 @@
     let found = null;
     let wrapUp = null;
     list.forEach((event, at) => {
-      if (event?.kind === "user_message" && event.fromApp && text(event.text) === WRAP_UP_REQUEST) wrapUp = { at, reply: [], cards: false, ended: false };
+      if (event?.kind === "user_message" && event.fromApp && isWrapUp(event.text)) wrapUp = { at, reply: [], cards: false, ended: false };
       else if (wrapUp && !wrapUp.ended) {
         if (event?.kind === "agent_message") wrapUp.reply.push({ at, text: text(event.text).trim() });
         else if (event?.kind === "card_shown") wrapUp.cards = true;
@@ -436,6 +451,8 @@
     ticketsRequest,
     publishedContext,
     WRAP_UP_REQUEST,
+    wrapUpMessage,
+    wrappingUp,
     readSummary,
     draftOf,
     blockedByText,

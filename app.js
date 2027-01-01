@@ -1079,11 +1079,23 @@ function currentCard(grilling) {
   const find = (id) => cardOf(grilling, id);
   const { reopened, roundCard } = state.grill;
   if (reopened !== null && !grilling.round.includes(reopened)) return find(reopened);
+  if (summaryUp(grilling)) return null;
   if (roundCard !== null && grilling.round.includes(roundCard)) return find(roundCard);
   const next = grilling.round.find((id) => !grilling.held[id]);
   if (next !== undefined) return find(next);
   if (grilling.round.length > 0) return null;
   return find(grilling.open[0] ?? null);
+}
+
+/**
+ * The AI's summary, to show where the questions were, or `null`: not while a question it asked after it is open or
+ * being written. Questions still open from before it are settled by it, as Wrap up asks (what it assumed).
+ */
+function summaryUp(grilling) {
+  const summary = G.readSummary(state.chat.events);
+  if (!summary) return null;
+  const asked = [...grilling.open, ...grilling.waiting].some((id) => cardOf(grilling, id).at > summary.at);
+  return asked ? null : summary;
 }
 
 /** The current card's choice: the AI's pick ticked already, or the answer given to it in the round, or a reopened decision's. */
@@ -1191,6 +1203,13 @@ async function sendRound() {
   const at = state.chat.events.length;
   const chat = state.chat.id;
   if (!(await post(G.roundMessage(entries), entries.length === 1 ? "send the answer" : "send the round's answers")) || state.chat.id !== chat) return;
+  answersSent(entries, at);
+  state.said = entries.length === 1 ? `Decided: ${entries[0].answer}.` : `Sent the round's ${entries.length} answers. The next questions come here once the AI has them.`;
+  render();
+}
+
+/** The round's answers, `{ card, answer }` each, gone into the chat when it had `at` events: decided, and logged. */
+function answersSent(entries, at) {
   const sent = { ...state.grill.sent };
   for (const { card, answer } of entries) {
     sent[card.id] = { answer, at };
@@ -1198,8 +1217,6 @@ async function sendRound() {
   }
   // Sent, nothing of the round is held: answers held for cards since answered in the chat go too.
   state.grill = { ...state.grill, sent, held: {}, roundCard: null, choice: null };
-  state.said = entries.length === 1 ? `Decided: ${entries[0].answer}.` : `Sent the round's ${entries.length} answers. The next questions come here once the AI has them.`;
-  render();
 }
 
 /** One of the round's cards up, to change its answer: by its id, or, for `null`, the one before the card up now (Back). */
@@ -1228,12 +1245,18 @@ async function discuss() {
   render();
 }
 
-/** Wrap up: the AI asked to summarise now, its summary coming up as a card where the questions were. */
+/**
+ * Wrap up: the AI asked to summarise now, its summary coming up as a card where the questions were. The round's
+ * answers given so far go with it; the questions still open, the AI settles itself.
+ */
 async function wrapUp() {
   const chat = state.chat.id;
   if (chat === null || state.grill.posting) return;
-  if (!(await post(G.WRAP_UP_REQUEST, "ask for the summary"))) return;
-  if (state.chat.id !== chat) return;
+  const grilling = readGrilling();
+  const entries = grilling.round.filter((id) => grilling.held[id]).map((id) => ({ card: cardOf(grilling, id), answer: grilling.held[id].answer }));
+  const at = state.chat.events.length;
+  if (!(await post(G.wrapUpMessage(entries), "ask for the summary")) || state.chat.id !== chat) return;
+  answersSent(entries, at);
   state.said = "Asked the AI to sum up. Its summary comes here, with Write spec and To tickets.";
   render();
 }
@@ -1420,7 +1443,7 @@ async function publishSpec(project) {
   const spec = { number, repo: project.repo, title, body: draft.body, from: draft.from };
   const done = { ...draft, title, number };
   notify("notifications/message", { level: "info", data: { [updating ? "updated" : "published"]: "spec", repo: project.repo, issue: number } });
-  state.said = updating ? `Updated the spec, #${number}, in ${project.repo}.` : `Published the spec as #${number} in ${project.repo}. Cut tickets when you're ready.`;
+  state.said = updating ? `Updated the spec, #${number}, in ${project.repo}.` : `Published the spec as #${number} in ${project.repo}. Press To tickets when you're ready.`;
   // Kept, and told to the AI, for the chat it was written in, whether or not it is still beside Workshop.
   if (state.chat.id === chat) state.grill = { ...state.grill, spec };
   await publishedSoFar(chat, done, (kept) => ({ ...kept, spec }));
@@ -1834,7 +1857,8 @@ function runDetails(opened) {
 /** How many questions are open in the chat beside Workshop, for the Grilling tab. */
 function openQuestions() {
   if (state.chat.id === null || state.chat.loading) return "";
-  const open = readGrilling().open.length;
+  const grilling = readGrilling();
+  const open = summaryUp(grilling) ? 0 : grilling.open.length;
   return open > 0 ? ` <span class="count" aria-label="${open} open">${open}</span>` : "";
 }
 
@@ -1851,8 +1875,8 @@ function grillPage() {
   const decided = grilling.decided;
   const list = decidedList(decided, card);
   // With no question up, the AI's summary, where the questions were: the card comes back after any it asks later.
-  const summary = !card && grilling.round.length === 0 ? G.readSummary(state.chat.events) : null;
-  const wrapping = wrappingUp();
+  const summary = card ? null : summaryUp(grilling);
+  const wrapping = G.wrappingUp(state.chat.events);
   // What the AI is writing now, with no draft asked for: questions, the summary, or an answer to a change asked for.
   const working = grilling.preparing && state.grill.asked.spec === null && state.grill.asked.tickets === null;
   const status = (words) => `<p class="preparing" role="status">${words}</p>`;
@@ -1863,32 +1887,27 @@ function grillPage() {
     : summary ? status("The AI is answering. A new summary it writes replaces this one.")
     : status("Preparing the questions…");
   // Before the summary, Wrap up asks for it now; Write spec and To tickets are on the summary's card.
-  const wrapUp = summary ? "" : `<button type="button" id="wrap-up" class="quiet-button"${state.grill.posting || wrapping ? " disabled" : ""}>${wrapping ? "Wrapping up…" : "Wrap up"}</button>`;
+  const drafting = state.grill.asked.spec !== null || state.grill.asked.tickets !== null;
+  const wrapButton = summary ? "" : `<button type="button" id="wrap-up" class="quiet-button"${state.grill.posting || wrapping || drafting ? " disabled" : ""}>${wrapping ? "Wrapping up…" : "Wrap up"}</button>`;
   const empty = grilling.cards.length === 0
     ? "No question yet. The AI asks them in the chat beside Workshop, a round at a time, and they come here together."
     : "Nothing open. The AI asks the next round in the chat, or sums up what you agreed when it thinks the grilling is done.";
   const emptyCard = `<div class="empty-card"><p class="quiet">${empty} Wrap up asks for the summary now, or go straight to a step.</p><div class="actions">${stepButtons()}</div></div>`;
   const steps = `<div class="actions steps">
-      ${wrapUp}
+      ${wrapButton}
       ${state.grill.spec ? `<span class="quiet">Spec: ${issueLink(state.grill.spec.repo, state.grill.spec.number, `${state.grill.spec.repo}#${state.grill.spec.number}`)} ${escape(state.grill.spec.title)}</span>` : ""}
       ${["spec", "tickets"].filter((kind) => !state.grill.draft && (workingDraft(kind) || G.draftOf(state.chat.events, kind))).map((kind) => `<button type="button" data-open-draft="${kind}">The ${kind === "spec" ? "spec" : "tickets"} draft</button>`).join("")}
     </div>`;
   return `${state.chat.error ? `<p class="message">${escape(state.chat.error)}</p>` : ""}
     ${keepLine()}
     <div class="grill">
-      <div class="current">${card && preparing ? preparing : ""}${card ? choiceCard(card, grilling) : grilling.round.length > 0 ? roundDone(grilling, preparing) : summary ? summaryCard(summary, preparing) : preparing || emptyCard}
+      <div class="current">${card && preparing ? preparing : ""}${card ? choiceCard(card, grilling) : summary ? summaryCard(summary, preparing) : grilling.round.length > 0 ? roundDone(grilling, preparing) : preparing || emptyCard}
         ${steps}
       </div>
       ${state.compact ? `<button type="button" id="decided-sheet" class="decided-button">Decided (${decided.length})</button>` : `<aside class="decided" aria-label="Decided">${list}</aside>`}
     </div>
     ${state.compact && state.grill.decidedOpen ? `<section class="sheet decided" role="dialog" aria-label="Decided">${list}<button type="button" id="close-decided" class="cancel">Close</button></section>` : ""}
     ${state.grill.ask ? askPanel(state.grill.ask) : state.grill.draft ? draftPanel(state.grill.draft) : ""}`;
-}
-
-/** Whether the AI is answering Wrap up now. */
-function wrappingUp() {
-  const from = G.turnRunningFrom(state.chat.events);
-  return from !== null && state.chat.events[from]?.text === G.WRAP_UP_REQUEST;
 }
 
 /** Write spec and To tickets, which ask the AI for a draft: on the summary's card, or with nothing open and no summary. */
@@ -1956,13 +1975,13 @@ function askPanel(ask) {
   </section>`;
 }
 
-/** What was published from the draft, linked, where the draft was: with Cut tickets next for the spec. */
+/** What was published from the draft, linked, where the draft was: with To tickets next for the spec. */
 function publishedBox(draft) {
   if (draft.kind === "spec") {
     if (!draft.number) return "";
     const repo = draft.project?.repo ?? state.grill.spec?.repo;
     return `<div class="published" role="status"><p><b>Published as ${issueLink(repo, draft.number)}</b> in ${escape(repo)}.${hasWork(draft) ? " OK updates it with your edits; nothing new is made." : ""}</p>
-      <div class="actions"><button type="button" id="next-tickets" class="primary">Cut tickets</button></div></div>`;
+      <div class="actions"><button type="button" id="next-tickets" class="primary">To tickets</button></div></div>`;
   }
   const done = draft.tickets.filter((ticket) => draft.published[ticket.key]);
   if (done.length === 0) return "";
