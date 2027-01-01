@@ -6,7 +6,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { skip, kit } = require("./kit.js");
-const { madeUpStore, startWorkshop, finish, tellApp, run, runTicket, plan, summary } = require("./fake-workshop.js");
+const { madeUpStore, startWorkshop, projectCalls, finish, tellApp, run, runTicket, plan, summary } = require("./fake-workshop.js");
 
 const WIDE = { width: 1400, height: 900 };
 const PHONE = { width: 390, height: 700 };
@@ -58,16 +58,21 @@ test("the live run shows its ticket, step and progress; the plan unfolds and sta
     await poll(() => planShown(live)).toEqual(["done Read the kettle's code", "done Writing the tests", "going Make it boil", "todo Checking", "todo Merging"]);
     assert.equal(await live.locator(".ticket-now").getAttribute("aria-expanded"), "true");
 
-    // Checking shows there too, as its plan's next to last step.
+    // Checking and merging show there too: the ticket's own quick check, then the runner's merge and its check on it.
     going.tickets[0].plan = plan(["Read the kettle's code", "completed"], ["Writing the tests", "completed"], ["Make it boil", "completed"]);
-    going.tickets[0].status = "checking";
     going.doing = { issue: 2, from: "runner", text: "Checking the work", steps: { done: 3, total: 3 } };
     await progress(host, going, { step: "checking", issues: [2], check: "quick" });
     await live.locator(".doing", { hasText: "Checking the work · 3 of 3" }).waitFor();
     await poll(() => planShown(live)).toEqual(["done Read the kettle's code", "done Writing the tests", "done Make it boil", "going Checking", "todo Merging"]);
+    going.tickets[0].status = "checking";
     going.doing = { issue: 2, from: "runner", text: "Merging the work", steps: { done: 3, total: 3 } };
     await progress(host, going, { step: "doing", doing: going.doing });
+    await live.locator(".doing", { hasText: "Merging the work · 3 of 3" }).waitFor();
     await poll(() => planShown(live)).toEqual(["done Read the kettle's code", "done Writing the tests", "done Make it boil", "done Checking", "going Merging"]);
+    going.doing = { issue: 2, from: "runner", text: "Checking the work", steps: { done: 3, total: 3 } };
+    await progress(host, going, { step: "checking", issues: [2], check: "quick" });
+    await live.locator(".doing", { hasText: "Checking the work · 3 of 3" }).waitFor();
+    assert.deepEqual(await planShown(live), ["done Read the kettle's code", "done Writing the tests", "done Make it boil", "done Checking", "going Merging"], "the merge's check is Merging's");
 
     // Open chat puts the running ticket's chat beside Workshop.
     await live.getByRole("button", { name: "Open chat" }).click();
@@ -85,6 +90,13 @@ test("the live run shows its ticket, step and progress; the plan unfolds and sta
     assert.equal(await live.locator(".plan").count(), 0);
     await live.getByRole("button", { name: "Open chat" }).click();
     await poll(() => host.shownTicket()).toBe("s-ticket-3");
+
+    // A project chat's merge, taking its turn, is the run's, not #3's: on a line of its own.
+    going.doing = { issue: null, from: "runner", text: "Merging the work", steps: null };
+    await progress(host, going, { step: "chat_merge", sessionId: "s-chat-9" });
+    await live.locator("p.doing", { hasText: "Merging the work" }).waitFor();
+    assert.equal(await live.locator(".ticket-now .doing").count(), 0);
+    assert.equal(await live.locator(".ticket-now .name").innerText(), "#3 Wait for the click");
 
     // The run ends. #2, a finished ticket, keeps its plan, folded; its chat still opens.
     going.tickets[1] = { ...going.tickets[1], status: "failed", reason: "over its budget" };
@@ -113,12 +125,19 @@ test("the live run shows its ticket, step and progress; the plan unfolds and sta
   }
 });
 
-test("an Ometto that refuses a ticket's chat: Workshop says where to find it", options, async () => {
-  const { store } = storeWithRun();
+test("an Ometto that refuses a ticket's chat: Workshop says where to find it; a folded plan's steps read nothing", options, async () => {
+  const { store, going } = storeWithRun();
   // The fake host as an Ometto before apps spec 0.12: it puts only Workshop's own chats beside it.
   const { host, frame } = await startWorkshop({ viewport: WIDE, store });
   try {
     const live = frame.locator(".column.queue").getByRole("group", { name: "Live run" });
+    await live.getByRole("button", { name: "Open chat" }).waitFor({ timeout: 10_000 });
+    // With the plan folded, what it is doing comes from the run's summary: no read of the run whole each second.
+    const reads = projectCalls(store, "run").length;
+    going.doing = { issue: 2, from: "tool", text: "Editing files", steps: { done: 1, total: 3 } };
+    await progress(host, going, { step: "doing", doing: going.doing });
+    await live.locator(".doing", { hasText: "Editing files · 1 of 3" }).waitFor();
+    assert.equal(projectCalls(store, "run").length, reads);
     await live.getByRole("button", { name: "Open chat" }).click();
     await frame.locator("#said", { hasText: "This Ometto can't put #2's chat beside Workshop. Open it from the chat list: it is s-ticket-2." }).waitFor();
     assert.equal(host.shownTicket(), null);

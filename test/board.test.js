@@ -152,11 +152,16 @@ test("a ticket's plan as steps done, going and to come, with Checking and Mergin
   const ticket = { issue: 12, status: "working", plan };
   const shown = (steps) => steps.map((step) => `${step.state} ${step.text}`);
   assert.deepEqual(shown(B.planSteps(ticket)), ["done Read the code", "going Write the tests", "todo Make it boil", "todo Checking", "todo Merging"]);
-  assert.deepEqual(shown(B.planSteps({ ...ticket, status: "checking" })).slice(-2), ["going Checking", "todo Merging"]);
-  const merging = { issue: 12, from: "runner", text: B.MERGING_DOING, steps: null };
-  assert.deepEqual(shown(B.planSteps(ticket, merging)).slice(-2), ["done Checking", "going Merging"]);
-  // The runner on another ticket says nothing of this one.
-  assert.deepEqual(shown(B.planSteps(ticket, { ...merging, issue: 13 })).slice(-2), ["todo Checking", "todo Merging"]);
+  // The ticket's own quick check, while its agent works.
+  const checking = { issue: 12, from: "runner", text: "Checking the work", steps: null };
+  assert.deepEqual(shown(B.planSteps(ticket, checking)).slice(-2), ["going Checking", "todo Merging"]);
+  // The runner on another ticket, or a project chat's merge, says nothing of this one.
+  assert.deepEqual(shown(B.planSteps(ticket, { ...checking, issue: 13 })).slice(-2), ["todo Checking", "todo Merging"]);
+  assert.deepEqual(shown(B.planSteps(ticket, { ...checking, issue: null, text: "Merging the work" })).slice(-2), ["todo Checking", "todo Merging"]);
+  // The runner's turn with it: merging, then checking the merge, never going back to Checking.
+  for (const text of ["Merging the work", "Checking the work"]) {
+    assert.deepEqual(shown(B.planSteps({ ...ticket, status: "checking" }, { ...checking, text })).slice(-2), ["done Checking", "going Merging"]);
+  }
   assert.deepEqual(shown(B.planSteps({ ...ticket, status: "pushed" })).slice(-2), ["done Checking", "done Merging"]);
   assert.deepEqual(B.planSteps({ ...ticket, plan: null }), []);
   assert.deepEqual(B.planSteps({ ...ticket, plan: { entries: [] } }), []);

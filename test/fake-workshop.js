@@ -399,7 +399,7 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
     // With the fake host's own `projects`, the first load's calls came before the fake engine did, and it refused them.
     if (options.projects) {
       const refused = host.record.refused;
-      const before = refused.filter((each) => !each.method.startsWith("aioe/projects."));
+      const before = refused.filter((each) => !(each.method.startsWith("aioe/projects.") && each.reason === "not_offered"));
       refused.splice(0, refused.length, ...before);
     }
     return { host, store, frame: host.frame };

@@ -101,7 +101,10 @@ const state = {
   /** Whether the Runs panel is open, and the run opened in it (`aioe/projects.run`). */
   runsOpen: false,
   runOpened: null,
-  /** The live run read whole (`aioe/projects.run`), for its ticket's title, plan and chat: `{ runId, run }`, or `null`. */
+  /**
+   * The live run read whole (`aioe/projects.run`), for its ticket's title, plan and chat: `{ runId, run, failed }`,
+   * `failed` when the last read of it failed, or `null`.
+   */
   liveWhole: null,
   /** The tickets whose plans are unfolded, as `<runId> <issue>`, in the live box `live <runId> <issue>`: they stay so as the run moves on. */
   unfolded: new Set(),
@@ -263,6 +266,7 @@ async function pick(name) {
   state.runsOpen = false;
   state.runOpened = null;
   state.liveWhole = null;
+  state.unfolded = new Set();
   render();
   const columns = document.querySelector(".columns");
   if (columns) columns.scrollLeft = 0;
@@ -724,6 +728,23 @@ async function loadRuns() {
 /** The run whose whole is being read for the live box, and whether it is to be read again once that read comes. */
 let liveReading = null;
 let liveAgain = false;
+/** Each ticket's chat as its run's `ticket_picked` step told it, by `<runId> <issue>`: Open chat before a read. */
+const pickedChats = new Map();
+
+/**
+ * Whether a `doing` step needs the live run read whole again: no read of it yet, or none with its ticket, or the last
+ * failed, or its ticket's plan is unfolded. Else the line, from the summary, says enough, with no read a second.
+ */
+function liveNeedsRead(run) {
+  const whole = state.liveWhole?.runId === run.runId ? state.liveWhole : null;
+  if (!whole?.run || whole.failed) return true;
+  const number = run.current ?? run.doing?.issue ?? null;
+  if (number === null) return false;
+  return !list(whole.run.tickets).some((each) => each.issue === number) || state.unfolded.has(liveKey(run.runId, number));
+}
+
+/** The live box's key for a ticket's plan unfolded, apart from the run's page's: a ticket ended there shows it folded. */
+const liveKey = (runId, number) => `live ${runId} ${number}`;
 
 /**
  * Reads the live run whole, for its ticket's title, plan and chat, once at a time: asked again meanwhile, it reads
@@ -743,9 +764,13 @@ async function loadLive() {
   liveReading = live.runId;
   try {
     const { run } = await request("aioe/projects.run", { runId: live.runId });
-    if (state.project === project && B.liveRun(state.runs.list)?.runId === live.runId && run?.runId === live.runId) state.liveWhole = { runId: live.runId, run };
+    if (state.project === project && B.liveRun(state.runs.list)?.runId === live.runId && run?.runId === live.runId) state.liveWhole = { runId: live.runId, run, failed: false };
   } catch {
-    // Quiet: the box still says what the run is doing, from its summary.
+    // Quiet: the box still says what the run is doing, from its summary, and the plan that it couldn't be read.
+    if (state.project === project && B.liveRun(state.runs.list)?.runId === live.runId) {
+      const kept = state.liveWhole?.runId === live.runId ? state.liveWhole.run : null;
+      state.liveWhole = { runId: live.runId, run: kept, failed: true };
+    }
   } finally {
     liveReading = null;
   }
@@ -769,8 +794,9 @@ function runProgress({ run, step }) {
     list: listed ? state.runs.list.map((each) => (each.runId === run.runId ? run : each)) : [run, ...others],
     step: step?.step === "doing" ? kept && { ...kept, at: B.runMark(run) } : { runId: run.runId, text: B.stepText(step), at: B.runMark(run) },
   };
+  if (step?.step === "ticket_picked" && typeof step.sessionId === "string") pickedChats.set(`${run.runId} ${step.issue}`, step.sessionId);
   if (state.runOpened?.runId === run.runId) void openRun(run.runId);
-  void loadLive();
+  if (step?.step !== "doing" || liveNeedsRead(run)) void loadLive();
   refresh();
 }
 
@@ -837,7 +863,7 @@ async function openRun(runId) {
  * A run's ticket's chat beside Workshop, its run going or ended (apps spec 0.12, S33); on a phone the host opens its
  * sheet. An older Ometto puts only Workshop's own chats there: then it says where to find the chat.
  */
-async function openSession(sessionId, number) {
+async function openChat(sessionId, number) {
   const project = state.project;
   try {
     await request("aioe/chats.show", { chat: sessionId });
@@ -1882,33 +1908,35 @@ function queueTop() {
 function liveRunBox(run) {
   const doing = run.status === "running" ? run.doing ?? null : null;
   const number = run.status === "running" ? run.current ?? doing?.issue ?? null : null;
-  const whole = state.liveWhole?.runId === run.runId ? state.liveWhole.run : null;
-  const ticket = number === null ? null : list(whole?.tickets).find((each) => each.issue === number) ?? null;
+  const read = state.liveWhole?.runId === run.runId ? state.liveWhole : null;
+  const ticket = number === null ? null : list(read?.run?.tickets).find((each) => each.issue === number) ?? null;
   const title = ticket?.title ?? issueOf(number)?.title ?? "";
   const line = B.doingText(doing);
+  // What the run does for no ticket (a project chat's merge, the full check, the push) goes on a line of its own.
+  const ticketLine = number !== null && doing?.issue === number ? line : "";
+  const runLine = ticketLine ? "" : line;
   const step = !line && state.runs.step?.runId === run.runId ? state.runs.step.text : "";
   const stoppable = run.stopping === null || run.stopping === undefined;
-  // Its own key, apart from the run's page: a ticket ended there shows its plan folded.
-  const key = `live ${run.runId} ${number}`;
+  const key = liveKey(run.runId, number);
   const planned = number !== null && (B.hasPlan(ticket) || Boolean(doing?.steps && doing.issue === number));
   const open = planned && state.unfolded.has(key);
-  const name = `<span class="number">#${number}</span> ${escape(title)}`;
+  const chat = number === null ? null : ticket?.sessionId ?? pickedChats.get(`${run.runId} ${number}`) ?? null;
+  const inside = `<span class="name"><span class="number">#${number}</span> ${escape(title)}</span>${ticketLine ? `<span class="doing">${escape(ticketLine)}</span>` : ""}`;
   const now =
     number === null
-      ? line ? `<p class="doing">${escape(line)}</p>` : ""
+      ? ""
       : `<div class="now">
-          ${planned
-            ? `<button type="button" class="ticket-now" data-fold="${escape(key)}" aria-expanded="${open}"><span class="name">${name}</span>${line ? `<span class="doing">${escape(line)}</span>` : ""}</button>`
-            : `<p class="ticket-now"><span class="name">${name}</span>${line ? `<span class="doing">${escape(line)}</span>` : ""}</p>`}
-          ${open ? planList(ticket, doing, true) : ""}
+          ${planned ? `<button type="button" class="ticket-now" data-fold="${escape(key)}" aria-expanded="${open}">${inside}</button>` : `<p class="ticket-now">${inside}</p>`}
+          ${open ? planList(ticket, doing, true, read?.failed) : ""}
         </div>`;
   return `<div class="live" role="group" aria-label="Live run">
     <b class="state">${escape(B.runState(number === null ? run : { ...run, current: null }))}</b>
     <span class="quiet">${escape(B.runCounts(run))}${run.cost !== null && run.cost !== undefined ? ` · ${escape(B.money(run.cost))}` : ""}</span>
     ${now}
+    ${runLine ? `<p class="doing">${escape(runLine)}</p>` : ""}
     ${step ? `<p class="step">${escape(step)}</p>` : ""}
     <div class="actions">
-      ${ticket?.sessionId ? `<button type="button" data-session="${escape(ticket.sessionId)}" data-issue="${number}">Open chat</button>` : ""}
+      ${chat ? `<button type="button" data-session="${escape(chat)}" data-issue="${number}">Open chat</button>` : ""}
       ${run.status === "running" && stoppable ? `<button type="button" data-stop="after_ticket" data-run-id="${escape(run.runId)}"${state.stopping ? " disabled" : ""}>Stop after this ticket</button>` : ""}
       ${run.stopping !== "now" ? `<button type="button" data-stop="now" data-run-id="${escape(run.runId)}"${state.stopping ? " disabled" : ""}>Stop now</button>` : ""}
     </div>
@@ -1920,8 +1948,8 @@ function liveRunBox(run) {
  * A ticket's plan, unfolded: each step done, going or to come, then Checking and Merging. `live`, while its run is on
  * it; an ended ticket's steps not done are just that.
  */
-function planList(ticket, doing, live) {
-  if (!B.hasPlan(ticket)) return `<p class="quiet plan-note">Reading the plan…</p>`;
+function planList(ticket, doing, live, failed = false) {
+  if (!B.hasPlan(ticket)) return `<p class="quiet plan-note">${failed ? "Workshop couldn't read the plan. It tries again as the run moves on." : "Reading the plan…"}</p>`;
   const words = { done: "Done", going: "Now", todo: live ? "To come" : "Not done" };
   const marks = { done: "✓", going: "▸", todo: "○" };
   return `<ol class="plan">${B.planSteps(ticket, doing)
@@ -2532,10 +2560,14 @@ $("view").addEventListener("click", (event) => {
   if (target.dataset.run) return void openRun(target.dataset.run);
   if (target.dataset.fold) {
     const key = target.dataset.fold;
-    if (!state.unfolded.delete(key)) state.unfolded.add(key);
+    if (!state.unfolded.delete(key)) {
+      state.unfolded.add(key);
+      // Unfolded in the live box, its plan is read afresh.
+      if (key.startsWith("live ")) void loadLive();
+    }
     return render();
   }
-  if (target.dataset.session) return void openSession(target.dataset.session, Number(target.dataset.issue));
+  if (target.dataset.session) return void openChat(target.dataset.session, Number(target.dataset.issue));
   if (target.dataset.seen) return void markSeen(Number(target.dataset.seen));
   if (target.dataset.undoAgent) return void undoAgentAdd(Number(target.dataset.undoAgent));
   if (target.dataset.tab !== undefined) return showColumn(Number(target.dataset.tab));
