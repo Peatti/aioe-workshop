@@ -108,7 +108,8 @@ test("the live run shows its ticket, step and progress; the plan unfolds and sta
     await frame.getByRole("button", { name: "Runs" }).click();
     const panel = frame.getByRole("dialog", { name: "Runs" });
     await panel.locator(".run-list li").first().getByRole("button").click();
-    const merged = panel.locator('h3:text-is("Merged") + ul');
+    // The run's page is its Run finished card: the merged ticket's line keeps its plan, folded.
+    const merged = panel.locator(".finished .did");
     const planButton = merged.getByRole("button", { name: "Plan · 3 of 3 done" });
     await planButton.waitFor();
     assert.equal(await planButton.getAttribute("aria-expanded"), "false");
@@ -116,7 +117,7 @@ test("the live run shows its ticket, step and progress; the plan unfolds and sta
     await planButton.click();
     await poll(() => planShown(merged)).toEqual(["done Read the kettle's code", "done Writing the tests", "done Make it boil", "done Checking", "done Merging"]);
     // #3 wrote no plan: nothing to unfold.
-    assert.equal(await panel.locator('h3:text-is("Failed") + ul .fold').count(), 0);
+    assert.equal(await panel.locator(".finished .todo .fold").count(), 0);
     await merged.getByRole("button", { name: "#2 Switch it on" }).click();
     await poll(() => host.shownTicket()).toBe("s-ticket-2");
     await frame.locator("#said", { hasText: "#2's chat is beside Workshop." }).waitFor();

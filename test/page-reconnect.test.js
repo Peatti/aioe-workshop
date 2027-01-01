@@ -91,8 +91,8 @@ test("a run that finished and its queue emptied while away show so after reconne
     await host.reconnect();
 
     // The run open reads again, finished, with its tickets.
-    await panel.locator(".state", { hasText: "Pushed" }).waitFor();
-    await panel.getByRole("heading", { name: "Merged" }).waitFor();
+    await panel.getByRole("heading", { name: "Run finished: 2 of 2 tickets done, pushed to GitHub" }).waitFor();
+    await panel.locator(".finished .did", { hasText: "#4 Ticket 4" }).waitFor();
     assert.ok(projectCalls(store, "run").length > readsBefore);
     await panel.getByRole("button", { name: "All runs" }).click();
     await panel.locator(".run-list li", { hasText: "Pushed" }).waitFor();
