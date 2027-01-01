@@ -19,6 +19,8 @@
 // them; the round's cards come up once the turn ends. The page shows one at a time as a large card, "2 of 7", the AI's
 // pick ticked already, room for the user's own answer, Accept, which moves straight to the next and sends nothing yet,
 // and Discuss (the chat brought beside Workshop); after the last, the round's answers go into the chat in one message.
+// On a phone those buttons float at the bottom right, just above the shell's chat bar, and sit under the own-answer box
+// while it is typed in.
 // The Decided list is beside it, on a phone a sheet, where tapping a decision reopens it, and its new answer goes at once. Write spec, then Cut tickets, ask the AI for a draft, which
 // opens here to edit; only the user's OK publishes it to GitHub through the connector and queues the tickets in order.
 // Once published, the draft shows it, linked, and OK'ing it again updates those issues, making only tickets added since.
@@ -1955,7 +1957,7 @@ function choiceCard(card, grilling) {
   const discussButton = `<button type="button" id="discuss">Discuss</button>`;
   const cancel = reopened ? `<button type="button" id="keep-decision">Keep it</button>` : "";
   if (!G.answersHere(fields)) {
-    return `<section class="choice" aria-label="Current question">${head}<p class="quiet">Answer this one in the chat.</p><div class="actions">${discussButton}${cancel}</div></section>`;
+    return `<section class="choice" aria-label="Current question">${head}<p class="quiet">Answer this one in the chat.</p><div class="actions choice-actions">${discussButton}${cancel}</div></section>`;
   }
   const choice = choiceFor(card, grilling);
   const several = G.isSeveral(fields);
@@ -1971,7 +1973,7 @@ function choiceCard(card, grilling) {
     <fieldset class="options"><legend class="sr">Options</legend>${options}</fieldset>
     ${fields.why ? `<p class="why"><b>Why ${escape(pick.join(", ") || "this")}:</b> ${escape(fields.why)}</p>` : ""}
     <label class="field">Your own answer, in place of ${several ? "those ticked" : "the one ticked"} <textarea id="own-answer" rows="2">${escape(choice.own)}</textarea></label>
-    <div class="actions"><button type="button" id="accept" class="primary"${state.grill.posting ? " disabled" : ""}>Accept</button>${discussButton}${cancel}</div>
+    <div class="actions choice-actions"><button type="button" id="accept" class="primary"${state.grill.posting ? " disabled" : ""}>Accept</button>${discussButton}${cancel}</div>
   </section>`;
 }
 
@@ -2193,6 +2195,12 @@ $("view").addEventListener("click", (event) => {
 });
 
 $("view").addEventListener("focusout", () => setTimeout(caughtUp, 0));
+
+// On a phone, while the own answer is typed, the card's buttons sit under its box, not floating (style.css). A press on
+// one keeps the focus in the box, so the keyboard staying up keeps them where the finger is and the press lands.
+$("view").addEventListener("mousedown", (event) => {
+  if (state.compact && event.target.closest(".choice-actions") && document.activeElement?.id === "own-answer") event.preventDefault();
+});
 
 // The clock's fields, kept as they change, so a redraw keeps them.
 $("view").addEventListener("input", (event) => {

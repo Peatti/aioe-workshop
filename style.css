@@ -138,3 +138,15 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .draft a { color: var(--accent); }
 body.phone .grill { grid-template-columns: 1fr; }
 body.phone .sheet.decided { max-height: 70%; overflow: auto; }
+
+/*
+ * On a phone, the card's Accept and Discuss (and Keep it) float at the bottom right of the frame, whose bottom is the
+ * top of the shell's chat bar. The page has room below its end to scroll the last option and the box clear of them.
+ * While the own answer is typed they sit under its box instead, in the page: the keyboard covers the frame's bottom,
+ * and in flow they never cover the box.
+ */
+body.phone .choice-actions { position: fixed; right: 12px; bottom: 12px; z-index: 1; flex-wrap: nowrap; justify-content: flex-end; max-width: calc(100% - 24px); }
+body.phone .choice-actions button { padding: 10px 16px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2); }
+body.phone main:has(.choice-actions) { padding-bottom: 80px; }
+body.phone .choice:has(#own-answer:focus) .choice-actions { position: static; margin-top: 10px; max-width: none; }
+body.phone .choice:has(#own-answer:focus) .choice-actions button { box-shadow: none; }
