@@ -1,7 +1,7 @@
 // Grilling in the apps test kit's fake host, with Workshop's own chat beside it (see fake-workshop.js): a Choice card
 // with its pick ticked and Accept, rounds of cards answered one after another and sent in one message, going back,
 // the user's own answer, Discuss, reopening a decision from the Decided list (a sheet on a phone), starting a grilling
-// chat in the project, and Write spec and Cut tickets publishing nothing until the user OKs the draft, then publishing
+// chat in the project, and Write spec and To tickets publishing nothing until the user OKs the draft, then publishing
 // and queuing the tickets in order. The fake host doesn't echo what the app sends, nor run turns: the tests send the
 // chat's `user_message` and `turn_ended` events as the engine would.
 
@@ -438,10 +438,10 @@ test("Write spec makes a draft to edit, and only the user's OK publishes it", op
     assert.deepEqual(githubCalls(store, "issue_write"), []);
 
     await draft.getByRole("button", { name: "OK, publish the spec" }).click();
-    // Where the draft was: published, linked, with Cut tickets next, and no second OK.
+    // Where the draft was: published, linked, with To tickets next, and no second OK.
     await draft.getByText("Published as #7 in ada-example/kettle.").waitFor();
     assert.equal(await draft.getByRole("link", { name: "#7" }).getAttribute("href"), "https://github.com/ada-example/kettle/issues/7");
-    await draft.getByRole("button", { name: "Cut tickets" }).waitFor();
+    await draft.getByRole("button", { name: "To tickets" }).waitFor();
     assert.equal(await draft.getByRole("button", { name: "Published" }).isDisabled(), true);
     const writes = githubCalls(store, "issue_write");
     assert.equal(writes.length, 1);
@@ -457,11 +457,11 @@ test("Write spec makes a draft to edit, and only the user's OK publishes it", op
   }
 });
 
-test("Cut tickets makes a draft of titles, blocked-by links and queue order; the OK publishes, links and queues them in order", options, async () => {
+test("To tickets makes a draft of titles, blocked-by links and queue order; the OK publishes, links and queues them in order", options, async () => {
   const { host, frame, store } = await grilling({ events: [] });
   const { poll } = await kit();
   try {
-    await frame.getByRole("button", { name: "Cut tickets" }).click();
+    await frame.getByRole("button", { name: "To tickets" }).click();
     await poll(() => posts(host).length).toBe(1);
     assert.match(posts(host)[0], /```tickets block/);
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });
@@ -512,7 +512,7 @@ test("Cut tickets makes a draft of titles, blocked-by links and queue order; the
   }
 });
 
-test("a draft the user never OKs publishes nothing, and Cut tickets names the spec once it is published", options, async () => {
+test("a draft the user never OKs publishes nothing, and To tickets names the spec once it is published", options, async () => {
   const { host, frame, store } = await grilling({ events: [] });
   const { poll } = await kit();
   try {
@@ -521,8 +521,8 @@ test("a draft the user never OKs publishes nothing, and Cut tickets names the sp
     await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "OK, publish the spec" }).click();
     await frame.getByText("Published the spec as #7 in ada-example/kettle.").waitFor();
 
-    // Cut tickets is the next step, where the draft was.
-    await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "Cut tickets" }).click();
+    // To tickets is the next step, where the draft was.
+    await frame.getByRole("dialog", { name: "Spec draft" }).getByRole("button", { name: "To tickets" }).click();
     await poll(() => posts(host).length).toBe(2);
     assert.match(posts(host)[1], /the spec, #7,/);
     await host.sendChatEvent({ kind: "agent_message", text: TICKETS });
