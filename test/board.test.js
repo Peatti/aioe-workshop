@@ -120,14 +120,14 @@ test("a run in words: its state, counts, check time, tickets by outcome and step
   assert.equal(B.stepText({ step: "checking", issues: [2, 3], check: "quick" }), "Checking #2, #3.");
 });
 
-test("the last step's line stays only while it is true of the runs read since: its run live, on the same ticket", () => {
-  const step = { runId: "run-1", text: "Working on #11.", current: 11 };
-  const going = { runId: "run-1", status: "running", current: 11 };
-  assert.equal(B.stepStill(step, [going]), step);
-  assert.equal(B.stepStill(step, [{ ...going, current: 12 }]), null, "moved on to #12 while away");
+test("the last step's line stays only while it is true of the runs read since: its run live, where it was", () => {
+  const going = { runId: "run-1", status: "running", current: 11, merged: [10], failed: [], heldBack: [], cost: 2, stopping: null, usageLimit: null };
+  const step = { runId: "run-1", text: "Working on #11.", at: B.runMark(going) };
+  assert.equal(B.stepStill(step, [{ ...going }]), step);
+  assert.equal(B.stepStill(step, [{ ...going, current: 12, merged: [10, 11] }]), null, "moved on to #12 while away");
+  assert.equal(B.stepStill(step, [{ ...going, cost: 2.5 }]), null, "on #11 still, but further on: its line may be old");
   assert.equal(B.stepStill(step, [{ ...going, status: "finished", current: null }]), null, "finished while away");
   assert.equal(B.stepStill(step, [{ ...going, runId: "run-2" }]), null, "its run no longer listed");
-  assert.equal(B.stepStill({ ...step, current: null }, [{ ...going, current: null }]).text, "Working on #11.");
   assert.equal(B.stepStill(null, [going]), null);
 });
 

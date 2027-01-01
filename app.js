@@ -302,10 +302,10 @@ async function addProject(repo) {
 let loadCount = 0;
 
 /**
- * The issues moved here since the board began to be read again, and those still being moved when it began: each
- * keeps the labels shown, as GitHub's answer may be from before the move.
+ * While the board is read again aside, the issues moved here since it began, and those still being moved when it
+ * began: each keeps the labels shown, as GitHub's answer may be from before the move. `null` when not reading aside.
  */
-let movedSince = new Set();
+let movedSince = null;
 
 /**
  * Reads the project's issues, milestones and blocked-by links. Read `again` (after a reconnect), the board shown stays
@@ -318,7 +318,7 @@ async function loadBoard({ again = false } = {}) {
   const load = ++loadCount;
   const repo = project.repo;
   const live = () => load === loadCount;
-  const quiet = again && state.board.repo === repo && !state.board.loading && state.board.error === null;
+  const quiet = again && state.board.repo === repo && !state.board.loading;
   let aside = { repo, issues: [], milestones: [], loading: true, error: null, notes: [] };
   const board = quiet
     ? { get: () => aside, set: (next) => void (aside = next) }
@@ -330,6 +330,7 @@ async function loadBoard({ again = false } = {}) {
     render();
   }
   if (!hasTool("list_issues")) {
+    if (quiet) movedSince = null;
     if (!live() || quiet) return;
     state.board = { ...state.board, loading: false, error: "Workshop can't read GitHub's issues: the GitHub connector isn't connected, or wasn't granted." };
     render();
@@ -350,17 +351,23 @@ async function loadBoard({ again = false } = {}) {
   } catch (error) {
     if (!live()) return;
     // Read again, the board shown stays, with why it couldn't be read afresh under it.
-    if (quiet) addNote(state.board, (next) => (state.board = next), why(error, `read ${repo}'s issues again`));
-    else state.board = { ...state.board, loading: false, error: why(error, `read ${repo}'s issues`) };
-    render();
+    if (quiet) {
+      movedSince = null;
+      addNote(state.board, (next) => (state.board = next), why(error, `read ${repo}'s issues again`));
+      refresh();
+    } else {
+      state.board = { ...state.board, loading: false, error: why(error, `read ${repo}'s issues`) };
+      render();
+    }
     return;
   }
   await Promise.all([loadMilestones(repo, live, board), loadBlockedBy(repo, live, board)]);
   if (!live()) return;
   if (quiet) {
     const shown = new Map(state.board.issues.map((issue) => [issue.number, issue]));
-    const issues = aside.issues.map((issue) => (movedSince.has(issue.number) && shown.has(issue.number) ? shown.get(issue.number) : issue));
-    movedSince = new Set();
+    const moved = movedSince ?? new Set();
+    const issues = aside.issues.map((issue) => (moved.has(issue.number) && shown.has(issue.number) ? { ...issue, labels: shown.get(issue.number).labels } : issue));
+    movedSince = null;
     state.board = { ...aside, issues, loading: false };
   } else state.board = { ...state.board, loading: false };
   refresh();
@@ -556,7 +563,7 @@ async function setLabels(repo, number, before, after, what) {
   const swap = (labels) => changeIssue(number, { labels });
   swap(after);
   state.writing.add(number);
-  movedSince.add(number);
+  movedSince?.add(number);
   render();
   try {
     needTools("issue_write");
@@ -681,15 +688,25 @@ async function undoAgentAdd(number) {
   render();
 }
 
+/**
+ * How many run-progress notifications have come, and the count when each run's last came: a run told of while its
+ * runs were being read keeps what it was told, newer than the answer.
+ */
+let progressCount = 0;
+const progressOf = new Map();
+
 async function loadRuns() {
   const project = state.project;
   if (project === null) return;
+  const from = progressCount;
   try {
     const { runs, flaky } = await request("aioe/projects.runs", { project });
     if (state.project !== project) return;
+    const shown = new Map(state.runs.list.map((run) => [run.runId, run]));
+    const read = list(runs).map((run) => ((progressOf.get(run.runId) ?? 0) > from && shown.has(run.runId) ? shown.get(run.runId) : run));
     // The last step's line stays only while it is still true of the run read: a read after a reconnect may find the run
-    // on another ticket, or finished.
-    state.runs = { ...state.runs, list: list(runs), flaky: list(flaky), error: null, step: B.stepStill(state.runs.step, list(runs)) };
+    // moved on, or finished.
+    state.runs = { ...state.runs, list: read, flaky: list(flaky), error: null, step: B.stepStill(state.runs.step, read) };
   } catch (error) {
     if (state.project !== project) return;
     state.runs = { ...state.runs, error: why(error, `read ${project}'s runs`) };
@@ -700,12 +717,13 @@ async function loadRuns() {
 /** A run's progress (`aioe/notifications/run-progress`): its summary in the list, its step in words, the run read again if open. */
 function runProgress({ run, step }) {
   if (!run || typeof run.runId !== "string" || run.project !== state.project) return;
+  progressOf.set(run.runId, ++progressCount);
   const others = state.runs.list.filter((each) => each.runId !== run.runId);
   const listed = state.runs.list.some((each) => each.runId === run.runId);
   state.runs = {
     ...state.runs,
     list: listed ? state.runs.list.map((each) => (each.runId === run.runId ? run : each)) : [run, ...others],
-    step: { runId: run.runId, text: B.stepText(step), current: run.current ?? null },
+    step: { runId: run.runId, text: B.stepText(step), at: B.runMark(run) },
   };
   if (state.runOpened?.runId === run.runId) void openRun(run.runId);
   refresh();

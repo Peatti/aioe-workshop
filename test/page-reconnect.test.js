@@ -125,10 +125,13 @@ test("a half-typed field keeps its text and its cursor through reconnected, and 
     store.queues.kettle.tickets = [ticket(4)];
     const before = reads(store);
     await host.reconnect();
-    await poll(() => reads(store).issues).toBe(before.issues + 1);
+    const links = githubCalls(store, "issue_dependency_read").length;
+    const open = store.issues["ada-example/kettle"].filter((each) => each.state === "open").length;
     await poll(() => reads(store).runs).toBe(before.runs + 1);
-    // Let the board read aside come in and a redraw's wait pass: the field is still the one typed in, cursor and all.
-    await frame.locator("body").evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+    await poll(() => reads(store).issues).toBe(before.issues + 1);
+    // The board read aside is read whole, its blocked-by links last: the field is still the one typed in, cursor and all.
+    await poll(() => githubCalls(store, "issue_dependency_read").length).toBe(links + open);
+    await frame.locator("body").evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 200))));
     await idea.pressSequentially("l times");
     assert.equal(await idea.inputValue(), "Keep the boil times");
     assert.equal(await idea.evaluate((field) => field === document.activeElement), true);
