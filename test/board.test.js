@@ -138,3 +138,33 @@ test("changing a run task keeps its other settings, and one that can't be read i
   assert.equal(B.runTaskOf([unreadable], "kettle"), unreadable);
   assert.equal(B.runTaskOf([unreadable], "teapot"), null);
 });
+
+test("what a running ticket is doing, in one line: the step, and with a plan how far along", () => {
+  assert.equal(B.doingText({ issue: 12, from: "plan", text: "Writing the tests", steps: { done: 3, total: 7 } }), "Writing the tests · 3 of 7");
+  assert.equal(B.doingText({ issue: 12, from: "tool", text: "Reading files", steps: null }), "Reading files");
+  assert.equal(B.doingText({ issue: null, from: "runner", text: "Running the full check", steps: null }), "Running the full check");
+  assert.equal(B.doingText(null), "");
+  assert.equal(B.doingText({ text: " " }), "");
+});
+
+test("a ticket's plan as steps done, going and to come, with Checking and Merging last", () => {
+  const plan = { entries: [{ content: "Read the code", status: "completed" }, { content: " Write the tests ", status: "in_progress" }, { content: "", status: "pending" }, { content: "Make it boil", status: "pending" }] };
+  const ticket = { issue: 12, status: "working", plan };
+  const shown = (steps) => steps.map((step) => `${step.state} ${step.text}`);
+  assert.deepEqual(shown(B.planSteps(ticket)), ["done Read the code", "going Write the tests", "todo Make it boil", "todo Checking", "todo Merging"]);
+  // The ticket's own quick check, while its agent works.
+  const checking = { issue: 12, from: "runner", text: "Checking the work", steps: null };
+  assert.deepEqual(shown(B.planSteps(ticket, checking)).slice(-2), ["going Checking", "todo Merging"]);
+  // The runner on another ticket, or a project chat's merge, says nothing of this one.
+  assert.deepEqual(shown(B.planSteps(ticket, { ...checking, issue: 13 })).slice(-2), ["todo Checking", "todo Merging"]);
+  assert.deepEqual(shown(B.planSteps(ticket, { ...checking, issue: null, text: "Merging the work" })).slice(-2), ["todo Checking", "todo Merging"]);
+  // The runner's turn with it: merging, then checking the merge, never going back to Checking.
+  for (const text of ["Merging the work", "Checking the work"]) {
+    assert.deepEqual(shown(B.planSteps({ ...ticket, status: "checking" }, { ...checking, text })).slice(-2), ["done Checking", "going Merging"]);
+  }
+  assert.deepEqual(shown(B.planSteps({ ...ticket, status: "pushed" })).slice(-2), ["done Checking", "done Merging"]);
+  assert.deepEqual(B.planSteps({ ...ticket, plan: null }), []);
+  assert.deepEqual(B.planSteps({ ...ticket, plan: { entries: [] } }), []);
+  assert.equal(B.hasPlan(ticket), true);
+  assert.equal(B.hasPlan({ plan: null }), false);
+});

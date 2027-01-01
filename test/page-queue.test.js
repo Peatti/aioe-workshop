@@ -164,7 +164,8 @@ test("Run now starts a run on the press, and the live run shows its progress", o
     const going = store.runs[0];
     Object.assign(going, { current: 2 });
     await tellApp(host, "aioe/notifications/run-progress", { run: summary(going), step: { step: "ticket_picked", issue: 2, sessionId: "s-ticket-2" } });
-    await live.getByText("Working on #2", { exact: true }).waitFor();
+    await live.locator(".ticket-now .name", { hasText: "#2 Switch it on" }).waitFor();
+    assert.equal(await live.locator(".state").innerText(), "Running");
     await live.getByText("Working on #2.").waitFor();
     Object.assign(going, { current: 4, merged: [2], cost: 3.25 });
     await tellApp(host, "aioe/notifications/run-progress", { run: summary(going), step: { step: "merged", issues: [2], commit: "abc1234" } });

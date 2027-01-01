@@ -298,6 +298,43 @@
     }
   }
 
+  // ---- What a running ticket is doing (session interface 0.50.0, E24.21).
+
+  /**
+   * A run's `doing` in one line: the step or phrase, and with a plan how far along it is, "Writing the tests · 3 of 7",
+   * 3 being the steps done. `""` for none.
+   */
+  function doingText(doing) {
+    if (!doing || typeof doing.text !== "string" || doing.text.trim() === "") return "";
+    const steps = doing.steps;
+    return `${doing.text}${steps && Number.isFinite(steps.done) && Number.isFinite(steps.total) && steps.total > 0 ? ` · ${steps.done} of ${steps.total}` : ""}`;
+  }
+
+  /** Whether a run's ticket has a plan: one step or more. */
+  const hasPlan = (ticket) => Array.isArray(ticket?.plan?.entries) && ticket.plan.entries.length > 0;
+
+  /**
+   * A run's ticket's plan as steps, each `{ text, state }`, `state` `done`, `going` or `todo`: its agent's, then
+   * Checking and Merging. Checking is the ticket's quick check while its agent works (the run's `doing`, the runner
+   * checking it); Merging is the runner's turn with it, the merge and the check on the merge (status `checking`).
+   * Empty for a ticket with no plan.
+   */
+  function planSteps(ticket, doing = null) {
+    if (!hasPlan(ticket)) return [];
+    const state = (status) => (status === "completed" ? "done" : status === "in_progress" ? "going" : "todo");
+    const steps = ticket.plan.entries
+      .filter((entry) => typeof entry?.content === "string" && entry.content.trim() !== "")
+      .map((entry) => ({ text: entry.content.trim(), state: state(entry.status) }));
+    const merged = ["merged", "pushed", "held_back"].includes(ticket.status);
+    const merging = ticket.status === "checking";
+    const checking = ticket.status === "working" && doing?.from === "runner" && doing.issue === ticket.issue;
+    return [
+      ...steps,
+      { text: "Checking", state: merged || merging ? "done" : checking ? "going" : "todo" },
+      { text: "Merging", state: merged ? "done" : merging ? "going" : "todo" },
+    ];
+  }
+
   // ---- What GitHub's MCP server answers, read leniently: an MCP CallToolResult, its value as structured content or
   // JSON text, and the lists in it under whatever key.
 
@@ -448,6 +485,9 @@
     stepText,
     stepStill,
     runMark,
+    doingText,
+    hasPlan,
+    planSteps,
     toolValue,
     toolError,
     readIssue,

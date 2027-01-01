@@ -10,7 +10,8 @@
 // that sets the project's run task (`aioe/projects.schedule`, `setSchedule`), the live run, and Runs; then the queued
 // tickets in order, each with its budget, model and effort, dragged to reorder. Dragging a ticket in queues it and
 // gives it `ready-for-agent`; one an agent added is marked until seen, with Undo. Runs (§24) lists the live run's
-// progress and past runs, each with its tickets, cost, check time and flaky tests, a ticket opening its session.
+// progress and past runs, each with its tickets, cost, check time and flaky tests, a ticket opening its chat. The live
+// run's box shows its ticket and what it is doing (`doing`), its plan unfolding on a tap, and Open chat (S33).
 // A run starts only from the user's press of Run now (A20).
 //
 // Grilling (ADR-0025): a grilling chat is a project chat of the app's own, started from the Grilling page with
@@ -100,6 +101,13 @@ const state = {
   /** Whether the Runs panel is open, and the run opened in it (`aioe/projects.run`). */
   runsOpen: false,
   runOpened: null,
+  /**
+   * The live run read whole (`aioe/projects.run`), for its ticket's title, plan and chat: `{ runId, run, failed }`,
+   * `failed` when the last read of it failed, or `null`.
+   */
+  liveWhole: null,
+  /** The tickets whose plans are unfolded, as `<runId> <issue>`, in the live box `live <runId> <issue>`: they stay so as the run moves on. */
+  unfolded: new Set(),
   /** The long press's column picker, for an issue's number. */
   picker: null,
   compact: window.innerWidth < PHONE_WIDTH,
@@ -257,6 +265,8 @@ async function pick(name) {
   state.clock = null;
   state.runsOpen = false;
   state.runOpened = null;
+  state.liveWhole = null;
+  state.unfolded = new Set();
   render();
   const columns = document.querySelector(".columns");
   if (columns) columns.scrollLeft = 0;
@@ -707,11 +717,68 @@ async function loadRuns() {
     // The last step's line stays only while it is still true of the run read: a read after a reconnect may find the run
     // moved on, or finished.
     state.runs = { ...state.runs, list: read, flaky: list(flaky), error: null, step: B.stepStill(state.runs.step, read) };
+    void loadLive();
   } catch (error) {
     if (state.project !== project) return;
     state.runs = { ...state.runs, error: why(error, `read ${project}'s runs`) };
   }
   refresh();
+}
+
+/** The run whose whole is being read for the live box, and whether it is to be read again once that read comes. */
+let liveReading = null;
+let liveAgain = false;
+/** Each ticket's chat as its run's `ticket_picked` step told it, by `<runId> <issue>`: Open chat before a read. */
+const pickedChats = new Map();
+
+/**
+ * Whether a `doing` step needs the live run read whole again: no read of it yet, or none with its ticket, or the last
+ * failed, or its ticket's plan is unfolded. Else the line, from the summary, says enough, with no read a second.
+ */
+function liveNeedsRead(run) {
+  const whole = state.liveWhole?.runId === run.runId ? state.liveWhole : null;
+  if (!whole?.run || whole.failed) return true;
+  const number = run.current ?? run.doing?.issue ?? null;
+  if (number === null) return false;
+  return !list(whole.run.tickets).some((each) => each.issue === number) || state.unfolded.has(liveKey(run.runId, number));
+}
+
+/** The live box's key for a ticket's plan unfolded, apart from the run's page's: a ticket ended there shows it folded. */
+const liveKey = (runId, number) => `live ${runId} ${number}`;
+
+/**
+ * Reads the live run whole, for its ticket's title, plan and chat, once at a time: asked again meanwhile, it reads
+ * once more after. A run that isn't going has none. A read that fails leaves the box with what the summary tells.
+ */
+async function loadLive() {
+  const live = B.liveRun(state.runs.list);
+  if (live?.status !== "running") {
+    state.liveWhole = null;
+    return;
+  }
+  if (liveReading !== null) {
+    liveAgain = true;
+    return;
+  }
+  const project = state.project;
+  liveReading = live.runId;
+  try {
+    const { run } = await request("aioe/projects.run", { runId: live.runId });
+    if (state.project === project && B.liveRun(state.runs.list)?.runId === live.runId && run?.runId === live.runId) state.liveWhole = { runId: live.runId, run, failed: false };
+  } catch {
+    // Quiet: the box still says what the run is doing, from its summary, and the plan that it couldn't be read.
+    if (state.project === project && B.liveRun(state.runs.list)?.runId === live.runId) {
+      const kept = state.liveWhole?.runId === live.runId ? state.liveWhole.run : null;
+      state.liveWhole = { runId: live.runId, run: kept, failed: true };
+    }
+  } finally {
+    liveReading = null;
+  }
+  refresh();
+  if (liveAgain) {
+    liveAgain = false;
+    void loadLive();
+  }
 }
 
 /** A run's progress (`aioe/notifications/run-progress`): its summary in the list, its step in words, the run read again if open. */
@@ -720,12 +787,16 @@ function runProgress({ run, step }) {
   progressOf.set(run.runId, ++progressCount);
   const others = state.runs.list.filter((each) => each.runId !== run.runId);
   const listed = state.runs.list.some((each) => each.runId === run.runId);
+  // A `doing` step says only what the run is doing now, which the box shows from the run: the last step stays.
+  const kept = state.runs.step?.runId === run.runId ? state.runs.step : null;
   state.runs = {
     ...state.runs,
     list: listed ? state.runs.list.map((each) => (each.runId === run.runId ? run : each)) : [run, ...others],
-    step: { runId: run.runId, text: B.stepText(step), at: B.runMark(run) },
+    step: step?.step === "doing" ? kept && { ...kept, at: B.runMark(run) } : { runId: run.runId, text: B.stepText(step), at: B.runMark(run) },
   };
+  if (step?.step === "ticket_picked" && typeof step.sessionId === "string") pickedChats.set(`${run.runId} ${step.issue}`, step.sessionId);
   if (state.runOpened?.runId === run.runId) void openRun(run.runId);
+  if (step?.step !== "doing" || liveNeedsRead(run)) void loadLive();
   refresh();
 }
 
@@ -740,6 +811,7 @@ async function runNow() {
     const { run } = await request("aioe/projects.startRun", { project });
     if (state.project !== project) return;
     state.runs = { ...state.runs, list: [run, ...state.runs.list.filter((each) => each.runId !== run.runId)], step: null };
+    void loadLive();
     state.said = run.status === "waiting" ? "The run is waiting in line for another project's." : "The run has started.";
   } catch (error) {
     if (state.project === project) state.said = why(error, "start a run");
@@ -787,19 +859,22 @@ async function openRun(runId) {
   refresh();
 }
 
-/** A run's ticket opens its session beside Workshop, when the host lets it; otherwise says where to find it. */
-async function openSession(sessionId, number) {
+/**
+ * A run's ticket's chat beside Workshop, its run going or ended (apps spec 0.12, S33); on a phone the host opens its
+ * sheet. An older Ometto puts only Workshop's own chats there: then it says where to find the chat.
+ */
+async function openChat(sessionId, number) {
   const project = state.project;
   try {
     await request("aioe/chats.show", { chat: sessionId });
     if (state.project !== project) return;
-    state.said = `#${number}'s session is beside Workshop.`;
+    state.said = `#${number}'s chat is beside Workshop.`;
   } catch (error) {
     if (state.project !== project) return;
     state.said =
       error?.code === "not_found" || error?.code === "not_granted"
-        ? `Ometto puts only Workshop's own chats beside it. #${number}'s session is ${sessionId}: open it from the chat list.`
-        : why(error, `open #${number}'s session`);
+        ? `This Ometto can't put #${number}'s chat beside Workshop. Open it from the chat list: it is ${sessionId}.`
+        : why(error, `open #${number}'s chat`);
   }
   render();
 }
@@ -1826,19 +1901,60 @@ function queueTop() {
   </div>`;
 }
 
-/** The live run, at the top of the Queue and in Runs: where it is, its last step, and Stop. */
+/**
+ * The live run, at the top of the Queue and in Runs: where it is; its ticket, with what it is doing and how far along,
+ * tapped to unfold its plan, and Open chat; its last step when the engine says nothing of what it is doing; and Stop.
+ */
 function liveRunBox(run) {
-  const step = state.runs.step?.runId === run.runId ? state.runs.step.text : "";
+  const doing = run.status === "running" ? run.doing ?? null : null;
+  const number = run.status === "running" ? run.current ?? doing?.issue ?? null : null;
+  const read = state.liveWhole?.runId === run.runId ? state.liveWhole : null;
+  const ticket = number === null ? null : list(read?.run?.tickets).find((each) => each.issue === number) ?? null;
+  const title = ticket?.title ?? issueOf(number)?.title ?? "";
+  const line = B.doingText(doing);
+  // What the run does for no ticket (a project chat's merge, the full check, the push) goes on a line of its own.
+  const ticketLine = number !== null && doing?.issue === number ? line : "";
+  const runLine = ticketLine ? "" : line;
+  const step = !line && state.runs.step?.runId === run.runId ? state.runs.step.text : "";
   const stoppable = run.stopping === null || run.stopping === undefined;
+  const key = liveKey(run.runId, number);
+  const planned = number !== null && (B.hasPlan(ticket) || Boolean(doing?.steps && doing.issue === number));
+  const open = planned && state.unfolded.has(key);
+  const chat = number === null ? null : ticket?.sessionId ?? pickedChats.get(`${run.runId} ${number}`) ?? null;
+  const inside = `<span class="name"><span class="number">#${number}</span> ${escape(title)}</span>${ticketLine ? `<span class="doing">${escape(ticketLine)}</span>` : ""}`;
+  const now =
+    number === null
+      ? ""
+      : `<div class="now">
+          ${planned ? `<button type="button" class="ticket-now" data-fold="${escape(key)}" aria-expanded="${open}">${inside}</button>` : `<p class="ticket-now">${inside}</p>`}
+          ${open ? planList(ticket, doing, true, read?.failed) : ""}
+        </div>`;
   return `<div class="live" role="group" aria-label="Live run">
-    <b class="state">${escape(B.runState(run))}</b>
+    <b class="state">${escape(B.runState(number === null ? run : { ...run, current: null }))}</b>
     <span class="quiet">${escape(B.runCounts(run))}${run.cost !== null && run.cost !== undefined ? ` · ${escape(B.money(run.cost))}` : ""}</span>
+    ${now}
+    ${runLine ? `<p class="doing">${escape(runLine)}</p>` : ""}
     ${step ? `<p class="step">${escape(step)}</p>` : ""}
     <div class="actions">
+      ${chat ? `<button type="button" data-session="${escape(chat)}" data-issue="${number}">Open chat</button>` : ""}
       ${run.status === "running" && stoppable ? `<button type="button" data-stop="after_ticket" data-run-id="${escape(run.runId)}"${state.stopping ? " disabled" : ""}>Stop after this ticket</button>` : ""}
       ${run.stopping !== "now" ? `<button type="button" data-stop="now" data-run-id="${escape(run.runId)}"${state.stopping ? " disabled" : ""}>Stop now</button>` : ""}
     </div>
-  </div>`;
+  </div>
+  <p class="quiet carries">Carries on if you close Workshop.</p>`;
+}
+
+/**
+ * A ticket's plan, unfolded: each step done, going or to come, then Checking and Merging. `live`, while its run is on
+ * it; an ended ticket's steps not done are just that.
+ */
+function planList(ticket, doing, live, failed = false) {
+  if (!B.hasPlan(ticket)) return `<p class="quiet plan-note">${failed ? "Workshop couldn't read the plan. It tries again as the run moves on." : "Reading the plan…"}</p>`;
+  const words = { done: "Done", going: "Now", todo: live ? "To come" : "Not done" };
+  const marks = { done: "✓", going: "▸", todo: "○" };
+  return `<ol class="plan">${B.planSteps(ticket, doing)
+    .map((step) => `<li class="${step.state}"><span class="mark" aria-hidden="true">${marks[step.state]}</span><span class="visually-hidden">${words[step.state]}: </span>${escape(step.text)}</li>`)
+    .join("")}</ol>`;
 }
 
 function card(issue, colours) {
@@ -1929,6 +2045,20 @@ function runsList() {
     ${flaky.length === 0 ? `<p class="quiet">None found.</p>` : `<ul class="flaky">${flaky.map((test) => `<li><code>${escape(test.test)}</code> <span class="quiet">${test.issue === null ? "in the full check" : `in #${test.issue}`}, ${escape(when(test.at))}</span></li>`).join("")}</ul>`}`;
 }
 
+/** A run's ticket's plan, folded until tapped, with how many of its steps were done; nothing for a ticket with none. */
+function ticketPlan(run, ticket) {
+  if (!B.hasPlan(ticket)) return "";
+  const key = `${run.runId} ${ticket.issue}`;
+  const open = state.unfolded.has(key);
+  const live = B.isLive(run) && ["working", "checking"].includes(ticket.status);
+  // The run's `doing` from its summary, newer than the run read whole.
+  const doing = live ? state.runs.list.find((each) => each.runId === run.runId)?.doing ?? run.doing ?? null : null;
+  const entries = ticket.plan.entries;
+  const done = entries.filter((entry) => entry.status === "completed").length;
+  return `<button type="button" class="fold" data-fold="${escape(key)}" aria-expanded="${open}">Plan · ${done} of ${entries.length} done</button>
+    ${open ? planList(ticket, doing, live) : ""}`;
+}
+
 function runDetails(opened) {
   if (opened.loading) return `<p class="quiet">Reading the run…</p>`;
   if (!opened.run) return `<p class="message">${escape(opened.error ?? "Workshop couldn't read the run.")}</p>`;
@@ -1941,7 +2071,8 @@ function runDetails(opened) {
           .map(
             (ticket) => `<li><button type="button" class="open" data-session="${escape(ticket.sessionId)}" data-issue="${ticket.issue}"><span class="number">#${ticket.issue}</span> ${escape(ticket.title)}</button>
               ${ticket.reason ? `<div class="why">${escape(ticket.reason)}</div>` : ""}
-              <span class="quiet">${escape([ticket.status.replace("_", " "), B.money(ticket.cost), `${ticket.checks} check${ticket.checks === 1 ? "" : "s"}, ${B.duration(ticket.checkSeconds)}`].filter(Boolean).join(" · "))}</span></li>`,
+              <span class="quiet">${escape([ticket.status.replace("_", " "), B.money(ticket.cost), `${ticket.checks} check${ticket.checks === 1 ? "" : "s"}, ${B.duration(ticket.checkSeconds)}`].filter(Boolean).join(" · "))}</span>
+              ${ticketPlan(run, ticket)}</li>`,
           )
           .join("")}</ul>`;
   const slowest = run.checkTime?.slowest ?? [];
@@ -2427,7 +2558,16 @@ $("view").addEventListener("click", (event) => {
     return render();
   }
   if (target.dataset.run) return void openRun(target.dataset.run);
-  if (target.dataset.session) return void openSession(target.dataset.session, Number(target.dataset.issue));
+  if (target.dataset.fold) {
+    const key = target.dataset.fold;
+    if (!state.unfolded.delete(key)) {
+      state.unfolded.add(key);
+      // Unfolded in the live box, its plan is read afresh.
+      if (key.startsWith("live ")) void loadLive();
+    }
+    return render();
+  }
+  if (target.dataset.session) return void openChat(target.dataset.session, Number(target.dataset.issue));
   if (target.dataset.seen) return void markSeen(Number(target.dataset.seen));
   if (target.dataset.undoAgent) return void undoAgentAdd(Number(target.dataset.undoAgent));
   if (target.dataset.tab !== undefined) return showColumn(Number(target.dataset.tab));

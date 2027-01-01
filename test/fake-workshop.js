@@ -187,6 +187,7 @@ function run(overrides = {}) {
     end: null,
     cost: null,
     checkTime: { seconds: 0, share: 0, slowest: [] },
+    doing: null,
     tickets: [],
     fullCheck: null,
     flaky: [],
@@ -320,9 +321,22 @@ async function tellApp(host, method, params) {
   await host.page.evaluate(([method, params]) => document.getElementById("app").contentWindow.postMessage({ jsonrpc: "2.0", method, params }, "*"), [method, params]);
 }
 
+/** A ticket a run took (session interface `runTicket`), made up; `overrides` changes any of it. */
+function runTicket(issue, title, overrides = {}) {
+  return { issue, title, sessionId: `s-ticket-${issue}`, branch: `issue-${issue}`, budget: 15, model: null, effort: null, status: "working", reason: null, stack: [], cost: null, checks: 0, checkSeconds: 0, plan: null, did: null, startedAt: "2026-12-30T01:00:01.000Z", endedAt: null, ...overrides };
+}
+
+/** A ticket's plan (session interface `Plan`): each step's text and status, `completed`, `in_progress` or `pending`. */
+function plan(...steps) {
+  return { entries: steps.map(([content, status]) => ({ content, priority: "medium", status })) };
+}
+
 /**
  * Starts Workshop in the fake host with the store (`madeUpStore()` by default), a viewport (`{ width, height }`), and
  * the fake host's own options. Gives the fake host, the store, and `frame`, the app's frame.
+ *
+ * `projects: true` grants the fake host's own `projects` too, so it puts the AFK tickets' chats in `tickets` beside
+ * Workshop (apps spec 0.12, S33), as an Ometto at 0.12 does; without it, it refuses them, as an older Ometto does.
  */
 async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {}) {
   const { startFakeHost } = await kit();
@@ -382,6 +396,12 @@ async function startWorkshop({ store = madeUpStore(), viewport, ...options } = {
     }, GITHUB_TOOLS);
     // The Add button shows only with the projects ability, so only once the frame has started again.
     await host.frame.locator("#add").waitFor({ timeout: 10_000 });
+    // With the fake host's own `projects`, the first load's calls came before the fake engine did, and it refused them.
+    if (options.projects) {
+      const refused = host.record.refused;
+      const before = refused.filter((each) => !(each.method.startsWith("aioe/projects.") && each.reason === "not_offered"));
+      refused.splice(0, refused.length, ...before);
+    }
     return { host, store, frame: host.frame };
   } catch (error) {
     await host.teardown();
@@ -429,4 +449,4 @@ async function finish(host) {
 /** The calls to one of the engine's `aioe/projects.*` methods the store answered, their params each. */
 const projectCalls = (store, method) => store.calls.filter((call) => call.method === `aioe/projects.${method}`).map((call) => call.params);
 
-module.exports = { madeUpStore, project, startWorkshop, reload, note, githubCalls, projectCalls, finish, tellApp, ticket, run, summary, GITHUB_TOOLS };
+module.exports = { madeUpStore, project, startWorkshop, reload, note, githubCalls, projectCalls, finish, tellApp, ticket, run, runTicket, plan, summary, GITHUB_TOOLS };
