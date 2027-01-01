@@ -121,8 +121,9 @@
    * to close. Each `{ key, text, action, done, ... }`; `action` the button: `retry`, `issue`, `which`, `update`, `open`
    * or `close`, or `null`. `done` steps are ticked off in place. Empty: nothing needs the user.
    *
-   * `app` is the project's app (`Project.app`), or `null`; `done` the keys of steps the user has done; `retried`
-   * whether the user tried this run's push again, so a push that went through then is ticked, not gone.
+   * `app` is the project's app (`Project.app`), or `null`; `done` the keys of steps the user has done (`app`: pressed
+   * Update; `push`: pressed Try again); `retried` whether the user tried this run's push again here, so a push that
+   * went through then is ticked, not gone.
    */
   function steps(run, { app = null, done = new Set(), retried = false } = {}) {
     const all = [];
@@ -131,7 +132,7 @@
     else if (how === "push-failed") {
       const why = text(run.end.reason).replace(/[.!]+$/, "");
       all.push({ key: "push", text: `The push failed${why ? `: ${why}` : ""}. What merged is kept here, not on GitHub yet.`, action: "retry", done: false });
-    } else if (retried && run.end.outcome === "pushed") all.push({ key: "push", text: "The push failed, and went through when tried again.", action: null, done: true });
+    } else if ((retried || done.has("push")) && run.end.outcome === "pushed") all.push({ key: "push", text: "The push failed, and went through when tried again.", action: null, done: true });
 
     for (const ticket of list(run?.tickets)) {
       if (ticket?.status !== "failed" && ticket?.status !== "held_back") continue;
@@ -146,7 +147,8 @@
       all.push({ key: "tests", text: `Check the skipped tests: ${tests.passed} passed, ${tests.skipped} didn't run`, action: "which", done: done.has("tests") });
     }
 
-    if (app && typeof app.name === "string" && hasEnded(run) && run.end.outcome === "pushed") {
+    // Only an update waiting is a step; once the user pressed Update and it no longer waits, it is ticked, with Open.
+    if (app && typeof app.name === "string" && hasEnded(run) && run.end.outcome === "pushed" && (app.updateWaiting === true || done.has("app"))) {
       const title = text(app.title) || app.name;
       const updated = app.updateWaiting !== true;
       all.push({ key: "app", text: `Update your ${title} app`, action: updated ? "open" : "update", done: updated, app: app.name });

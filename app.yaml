@@ -6,8 +6,8 @@ entry:
   kind: html
   path: index.html
 # Apps spec 0.10's `projects` ability: the user's projects, their queues and AFK runs, through the engine. Never git,
-# files or a shell (E16). Apps spec 0.14's Try again (`retryPush`) and 0.15's `showApp` and `run-opened` come with it,
-# each only on the user's press. The newest `spec` an app names is still apps/0.7.
+# files or a shell (E16). Apps spec 0.14's Try again (`retryPush`) and 0.15's `showApp` and `run-opened` come with
+# it, each only on the user's press. The newest `spec` an app names is still apps/0.7.
 projects: {}
 # The brain branch Workshop keeps its grillings in: drafts as left, what was published and how far publishing got;
 # and, per project, the Run finished card dismissed and its steps done (DATA.md). Granted at install; an update waits for the user to grant it in Workshop's details.

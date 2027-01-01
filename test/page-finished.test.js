@@ -92,7 +92,7 @@ test("a run all merged: what it did, then the skipped tests, the app to update a
     await poll(() => host.shownTicket()).toBe("s-ticket-2");
 
     // The steps done are kept in the brain, and so on every device.
-    await poll(() => note(host, "workshop/runs/kettle") ?? "").toMatch(/"run-9": \[\s*"tests",\s*"close-1"\s*\]/);
+    await poll(() => note(host, "workshop/runs/kettle") ?? "").toMatch(/"run-9": \[\s*"tests",\s*"app",\s*"close-1"\s*\]/);
     assert.equal(projectCalls(store, "startRun").length + projectCalls(store, "retryPush").length, 0, "nothing runs by itself");
   } finally {
     await finish(host);
@@ -260,12 +260,15 @@ test("a push that failed: why, and Try again on the press, working, failing agai
     await cardIn(frame).getByRole("heading", { name: "Run finished: 2 of 2 tickets done, pushed to GitHub" }).waitFor();
     assert.deepEqual(await stepsOf(cardIn(frame)), ["✓ The push failed, and went through when tried again.", "Update your Kettle app"]);
     assert.equal(projectCalls(store, "retryPush").length, 3);
+    // Reloaded, the push stays ticked: Try again was kept.
+    await reload(host);
+    await cardIn(frame).locator("li.done", { hasText: "The push failed, and went through when tried again." }).waitFor();
   } finally {
     await finish(host);
   }
 });
 
-test("nothing to do: Nothing needs you; a run from before the new facts shows its titles, with no commit, tests or specs", options, async () => {
+test("nothing to do: Nothing needs you, with an app that has no update waiting; a run from before the new facts shows its titles, with no commit, tests or specs", options, async () => {
   const store = madeUpStore();
   const old = pushedRun({ fullCheck: { command: "npm run check", base: "0a1b2c3", passed: true, exitCode: 0, seconds: 60, output: "" }, tickets: [runTicket(2, "Switch it on", { status: "pushed" }), runTicket(4, "Pour into the cup", { status: "pushed" })] });
   for (const ticket of old.tickets) delete ticket.did;
@@ -273,6 +276,7 @@ test("nothing to do: Nothing needs you; a run from before the new facts shows it
   delete old.parentsDone;
   delete old.parentsUnread;
   store.runs = [old];
+  store.projects[0].app = { name: "kettle-app", title: "Kettle", updateWaiting: false };
   const { host, frame } = await startWorkshop({ viewport: WIDE, store });
   try {
     await ready(frame);

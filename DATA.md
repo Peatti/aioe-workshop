@@ -82,7 +82,7 @@ Workshop's record of the Run finished card for this project: dismissed up to whe
 | Part | Meaning |
 |------|---------|
 | `dismissed` | The latest end (`endedAt`, ISO 8601) of the runs the card showed when the user pressed Dismiss. The card shows only runs that ended after it. Of two devices' notes, the later stands. |
-| `done` | By run ID, the steps of What to do now the user has done, ticked off in place: `tests` (See which), `issue-<n>` (a ticket that failed or was held back, its issue opened) and `close-<n>` (the spec closed). A push tried again and an app updated are read from the engine, not kept. |
+| `done` | By run ID, the steps of What to do now the user has done, ticked off in place: `tests` (See which), `issue-<n>` (a ticket that failed or was held back, its issue opened), `push` (Try again pressed: once pushed, ticked), `app` (Update pressed: once the engine says no update waits, ticked, with Open) and `close-<n>` (the spec closed). |
 
 Every part may be missing, and a block that isn't JSON reads as nothing dismissed. Workshop keeps as they are anything else in the note, and parts of the block it doesn't know.
 

@@ -92,8 +92,10 @@ test("what to do now: only what applies, in order", () => {
   const pushed = F.steps(finished({ parentsDone: [{ issue: 10, title: "Boil times" }] }), { app: { name: "kettle-app", title: "Kettle", updateWaiting: true } });
   assert.deepEqual(keys(pushed), ["tests", "app", "close-10"]);
   assert.deepEqual([pushed[1].text, pushed[1].action, pushed[1].done], ["Update your Kettle app", "update", false]);
-  const updated = F.steps(finished(), { app: { name: "kettle-app", title: "Kettle", updateWaiting: false } });
+  const updated = F.steps(finished(), { app: { name: "kettle-app", title: "Kettle", updateWaiting: false }, done: new Set(["app"]) });
   assert.deepEqual([updated[1].action, updated[1].done], ["open", true]);
+  // An app with no update waiting, never updated from here, is nothing to do.
+  assert.deepEqual(keys(F.steps(finished(), { app: { name: "kettle-app", title: "Kettle", updateWaiting: false } })), ["tests"]);
 
   assert.deepEqual(F.steps(finished({ fullCheck: { tests: { passed: 60, failed: 0, skipped: 0 } } })), [], "nothing needs the user");
 });
@@ -104,6 +106,8 @@ test("done steps are ticked off in place; a push that went through when tried ag
   assert.deepEqual(steps.map((step) => [step.key, step.done]), [["tests", true], ["close-10", true]]);
   const retried = F.steps(run, { retried: true });
   assert.deepEqual([retried[0].key, retried[0].done, retried[0].action], ["push", true, null]);
+  // Kept, after a reload or on another device.
+  assert.deepEqual(F.steps(run, { done: new Set(["push"]) })[0].key, "push");
   const going = F.steps(finished({ status: "running", end: null, endedAt: null }), { retried: true });
   assert.deepEqual(going.map((step) => [step.key, step.going]), [["push", true]]);
 });

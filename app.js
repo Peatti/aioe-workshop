@@ -1038,6 +1038,7 @@ async function retryPush(runId) {
     if (state.project !== project) return;
     state.finished.retrying.add(runId);
     state.finished.retried.add(runId);
+    markDone(runId, "push");
     const { tickets, fullCheck, flaky, parentsDone, parentsUnread, ...summary } = run;
     const listed = state.runs.list.some((each) => each.runId === runId);
     state.runs = { ...state.runs, list: listed ? state.runs.list.map((each) => (each.runId === runId ? summary : each)) : [summary, ...state.runs.list] };
@@ -2220,7 +2221,7 @@ function stepItem(run, project, step) {
   let action = "";
   let below = "";
   if (step.action === "retry") action = `<button type="button" data-retry="${id}"${busy(`retry ${run.runId}`)}>${state.finished.busy.has(`retry ${run.runId}`) ? "Trying…" : "Try again"}</button>`;
-  if (step.key.startsWith("issue-")) {
+  if (step.action === "issue") {
     words = `<span class="number">#${step.issue}</span> ${escape(step.title)} ${escape(step.text)}`;
     if (repo) {
       const url = K.issueUrl(repo, step.issue);
@@ -2235,7 +2236,7 @@ function stepItem(run, project, step) {
       below = lines.length ? `<pre class="skipped">${escape(lines.join("\n"))}</pre>` : `<p class="quiet">The check's output doesn't name them. Run the full check to see which.</p>`;
     }
   }
-  if (step.action === "update") action = `<button type="button" data-show-app="details">Update</button>`;
+  if (step.action === "update") action = `<button type="button" data-show-app="details" data-run-id="${id}">Update</button>`;
   if (step.action === "open") action = `<button type="button" data-show-app="open">Open</button>`;
   if (step.action === "close") {
     if (repo) words = `Close the spec, ${issueLink(repo, step.issue)}${step.title ? ` <span class="quiet">${escape(step.title)}</span>` : ""}, as all its tickets are done`;
@@ -2874,7 +2875,10 @@ $("view").addEventListener("click", (event) => {
   if (target.id === "dismiss-finished") return void dismissFinished();
   if (target.dataset.retry) return void retryPush(target.dataset.retry);
   if (target.dataset.closeSpec) return void closeSpec(target.dataset.runId, Number(target.dataset.closeSpec));
-  if (target.dataset.showApp) return void showProjectApp(target.dataset.showApp === "open" ? "open" : "details");
+  if (target.dataset.showApp) {
+    if (target.dataset.showApp !== "open") markDone(target.dataset.runId, "app");
+    return void showProjectApp(target.dataset.showApp === "open" ? "open" : "details");
+  }
   if (target.dataset.which) {
     const runId = target.dataset.which;
     if (!state.finished.which.delete(runId)) {
