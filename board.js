@@ -245,6 +245,26 @@
     return groups;
   }
 
+  /**
+   * Where a run is, as far as its summary tells: its ticket, what it has merged, failed and held back, its cost, and
+   * whether it is stopping or waiting. Two runs at the same mark have told of no step between them.
+   */
+  function runMark(run) {
+    const count = (list) => (Array.isArray(list) ? list.length : 0);
+    return [run.status, run.current ?? null, count(run.merged), count(run.failed), count(run.heldBack), run.cost ?? null, run.stopping ?? null, run.usageLimit ? 1 : 0].join("|");
+  }
+
+  /**
+   * The live run's last step's line (`{ runId, text, at }`, `at` the run's `runMark` when told), if it is still true
+   * of the runs read since: its run still live, and where it was. Else `null`, so a run read again after a reconnect
+   * never has a line from before under it.
+   */
+  function stepStill(step, runs) {
+    if (!step) return null;
+    const run = runs.find((each) => each?.runId === step.runId);
+    return run && isLive(run) && runMark(run) === step.at ? step : null;
+  }
+
   /** A step of a run's progress (`aioe/notifications/run-progress`'s `step`), in words. */
   function stepText(step) {
     const issues = (list) => (Array.isArray(list) ? list.map((n) => `#${n}`).join(", ") : "");
@@ -426,6 +446,8 @@
     checkTimeText,
     ticketsByOutcome,
     stepText,
+    stepStill,
+    runMark,
     toolValue,
     toolError,
     readIssue,
